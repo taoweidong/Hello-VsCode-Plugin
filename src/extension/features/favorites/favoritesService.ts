@@ -386,10 +386,14 @@ export class FavoritesService implements vscode.Disposable {
    * 把存储路径解析为可访问 URI：相对路径逐工作区文件夹尝试存在性（fs.stat），
    * 全未命中回退第一个文件夹；绝对路径（含工作区外收藏）直接 Uri.file。
    * 文件不存在也返回最佳猜测 URI——由调用方决定错误呈现（如实提示，不静默）。
+   * 相对路径含「..」段直接拒绝（P3-14）：手写 / 恶意数据文件可借此逃逸工作区。
    */
   async resolveFavoriteUri(item: FavoriteItem): Promise<vscode.Uri> {
     if (path.isAbsolute(item.path)) {
       return vscode.Uri.file(item.path)
+    }
+    if (item.path.split('/').some((segment) => segment === '..')) {
+      throw new Error(`无法解析收藏路径：相对路径包含「..」段，已拒绝解析（${item.path}）。`)
     }
     const folders = vscode.workspace.workspaceFolders ?? []
     for (const folder of folders) {

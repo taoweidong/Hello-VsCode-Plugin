@@ -216,6 +216,13 @@ describe('taskManager 页面：查询与分页', () => {
     const req = postedOf('taskListRequest')[postedOf('taskListRequest').length - 1]
     expect(req).toMatchObject({ query: { page: 1, pageSize: 20 } })
   })
+
+  it('P3-18：每页条数下拉全页唯一（分页区不再重复渲染）', async () => {
+    const w = openAndInit()
+    await w.vm.$nextTick()
+    expect(w.findAll('select')).toHaveLength(3) // 状态 / 类型 / 每页条数，均在查询区
+    expect(w.find('.task-pagination select').exists()).toBe(false)
+  })
 })
 
 describe('taskManager 页面：增 / 改 / 删', () => {

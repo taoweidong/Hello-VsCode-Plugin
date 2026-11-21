@@ -285,6 +285,48 @@ describe('FavoritesService（业务服务）', () => {
     ).rejects.toThrow('未打开工作区且路径不是绝对路径')
   })
 
+  it('P3-14：相对路径包含「..」段 → 拒绝解析（可读错误，不逃逸工作区）', async () => {
+    const service = makeService()
+    // 手写 / 恶意数据文件可塞入 .. 段：joinPath 会逃逸出工作区外，须在解析层拒绝
+    await expect(
+      service.resolveFavoriteUri({
+        id: 'x',
+        name: 'x',
+        path: '../outside.txt',
+        isFolder: false,
+        addedAt: 'x',
+      })
+    ).rejects.toThrow('包含「..」段')
+    await expect(
+      service.resolveFavoriteUri({
+        id: 'y',
+        name: 'y',
+        path: 'src/../../outside.txt',
+        isFolder: false,
+        addedAt: 'x',
+      })
+    ).rejects.toThrow('包含「..」段')
+    // 打开路由同样拒绝（open 内部先 resolve）
+    await expect(
+      service.open({
+        id: 'z',
+        name: 'z',
+        path: '../escape.md',
+        isFolder: false,
+        addedAt: 'x',
+      })
+    ).rejects.toThrow('包含「..」段')
+    // 工作区外绝对路径收藏（合法功能）不受影响
+    const absolute = await service.resolveFavoriteUri({
+      id: 'abs',
+      name: '外部',
+      path: nodePath.join(tmpRoot, 'outside-abs.txt'),
+      isFolder: false,
+      addedAt: 'x',
+    })
+    expect(absolute.fsPath).toBe(nodePath.join(tmpRoot, 'outside-abs.txt'))
+  })
+
   it('⑯ 超上限 200：新收藏插头部，超出丢最旧（服务层，13 方案 §7）', async () => {
     // 内存 store：上限裁剪是纯服务逻辑，200+ 次落盘徒增 Windows 清理竞态（ENOTEMPTY）
     let saved: FavoriteItem[] = []
