@@ -4,6 +4,26 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [5.1.4] - 2026-11-23
+
+### 清理与文档（全量审视收尾：功能下线残留死代码清除 + 文档口径归一）
+
+- **死代码清理（v4.0.0 / v5.0.0 功能下线的漏网残留，行为零变化）**：
+  - 移除 `src/ui/markdown.ts` 的 `escapeMarkdownInline`——唯一生产消费方
+    （分支构建 / 条目树 tooltip）已随 09 方案移除，此前仅剩测试自引用；
+    `src/ui/` 层随之撤销，vitest 覆盖率统计面、agent.md 与开发指南 00
+    的目录树同步更新；
+  - 移除 `WebviewController.sendInit()`——唯一调用方为串口面板「同一面板
+    切换目标重下发 init」（`serialConsolePanel.ts`），随 v4.0.0 串口整体
+    下线而失去消费者；
+  - 移除 `commands/index.ts` 中残留的代码书签功能注释行（v5.0.0 下线遗留）；
+- **文档口径归一**：方案索引 README 中 10 号 TaskExplorer 状态行
+  「待实施（v2.3.0）」→「已实施（v2.3.0）」（文档自身状态行与 CHANGELOG
+  均已记录落地，索引行漏更）；10 号 §15 验收清单 13 项勾选完成态并补
+  验证记录（宿主 E2E 全流程 19 passing + 单测 88 例，证据见 CHANGELOG 2.3.0）；
+- 测试：全量单测 755 → 752 例 / 65 → 64 文件绿（移除 markdown.spec 的 3 例，
+  其余不变）。
+
 ## [5.1.3] - 2026-11-22
 
 ### 修复与重构（17 方案遗留项收尾：阶段 3 组件级拆分补做 + P3 批次）

@@ -33,7 +33,6 @@ export interface CommandDeps {
   favorites: FavoritesService
   /** 快捷命令（v3.5：终端命令收藏 + 别名 + 分组 + 单击执行，16 方案） */
   quickCommands: QuickCommandsService
-  /** 代码书签（v3.6：行级书签 + Ctrl+Alt+K，14 方案） */
 }
 
 /**

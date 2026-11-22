@@ -96,7 +96,6 @@ src/extension/（宿主侧，只 import vscode，不 import Vue）
   tasks/          StartupTask 注册表（taskRegistry）+ TaskRunner 调度 + probes 环境探针
 src/webview/（Vue 3，host/ 之外禁止 import vscode；唯一跨侧契约 protocol.ts）
   pages.ts 页面注册表 / host/ 宿主控制器 / components/ SchemaForm / ui/ 设计系统 / apps/ 页面
-src/ui/（宿主侧共享：markdown 转义）
 src/test/（unit: Vitest + vscode 测试桩；集成: mocha + @vscode/test-electron）
 ```
 

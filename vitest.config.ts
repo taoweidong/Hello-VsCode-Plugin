@@ -38,7 +38,6 @@ export default defineConfig({
         'src/extension/providers/**',
         'src/extension/services/**',
         'src/extension/tasks/**',
-        'src/ui/**',
         'src/webview/**',
       ],
       // 排除不可测 / 非统计对象：激活装配（仅宿主集成可达）、类型纯模块（无运行时代码）、

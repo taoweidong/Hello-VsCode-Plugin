@@ -361,11 +361,6 @@ export class WebviewController {
     this.post(message)
   }
 
-  /** 重新下发 init（同一面板切换目标时由宿主面板类调用，页面收到后整体重置状态）。 */
-  sendInit(): void {
-    this.postInit()
-  }
-
   private async handleSubmit(draft: Record<string, unknown>): Promise<void> {
     if (this.submitting) {
       this.deps.log('提交在途，忽略重复提交')
