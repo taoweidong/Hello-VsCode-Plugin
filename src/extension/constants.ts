@@ -228,27 +228,29 @@ export const STORAGE = {
   /** 任务管理器最近运行/收藏（workspaceState，按工作区隔离；v2.3） */
   taskExplorerUsageKey: 'extStarter.taskExplorer.usage',
   /**
-   * 收藏夹数据文件（相对工作区根；v3.4，13 方案）。
-   * 已同步进 .gitignore。
-   */
-  favoritesFileName: '.vscode/favorites.json',
-  /**
-   * 收藏夹：未打开工作区时，globalStorage 目录下的明文 JSON 文件名（v3.6，15 方案——
-   * 手动拷贝即备份迁移）。
+   * 收藏夹数据文件：globalStorage 目录下的明文 JSON——**全局唯一落点**，与工作区无关
+   * （v5.4.0 / 21 方案；此前有工作区时落 `.vscode/favorites.json`，该形态已废弃，
+   * 历史文件由激活期 absorbWorkspaceFavoritesFile 吸收合并后不再写入）。
+   * 手动拷贝即备份迁移（15 方案原始口径）。
    */
   favoritesGlobalFileName: 'favorites.json',
   /** 收藏夹旧 globalState 存储键：仅供激活期一次性迁移读取旧数据（15 方案，迁移后清除） */
   favoritesMementoKey: 'extStarter.favorites',
   /**
-   * 快捷命令数据文件（相对工作区根；v3.5，16 方案）。
-   * 已同步进 .gitignore。
-   */
-  quickCommandsFileName: '.vscode/quick-commands.json',
-  /**
-   * 快捷命令：未打开工作区时，globalStorage 目录下的明文 JSON 文件名（17 方案
-   * 阶段 4 对齐 15 方案口径——手动拷贝即备份迁移）。
+   * 快捷命令数据文件：globalStorage 目录下的明文 JSON——**全局唯一落点**，与工作区无关
+   * （v5.4.0 / 21 方案；此前有工作区时落 `.vscode/quick-commands.json`，该形态已废弃，
+   * 历史文件由激活期 absorbWorkspaceQuickCommandsFile 吸收合并后不再写入）。
+   * 手动拷贝即备份迁移（17 方案阶段 4 原始口径）。
    */
   quickCommandsGlobalFileName: 'quick-commands.json',
   /** 快捷命令旧 globalState 存储键：仅供激活期一次性迁移读取旧数据（迁移后清除） */
   quickCommandsMementoKey: 'extStarter.quickCommands',
+  /**
+   * 工作区旧收藏文件吸收标记（workspaceState；21 方案 / v5.4.0）。
+   * 同一工作区只吸收一次 `.vscode/favorites.json`；分类独立打标，避免
+   * 一侧失败被另一侧的成功标记挡住重试。
+   */
+  favoritesAbsorbMarkerKey: 'extStarter.storageMigration.favorites.v1',
+  /** 工作区旧快捷命令文件吸收标记（workspaceState；口径同上）。 */
+  quickCommandsAbsorbMarkerKey: 'extStarter.storageMigration.quickCommands.v1',
 } as const

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { QueuedStoreMutations } from '../../../extension/services/stores/queuedFileStore'
+import { ConcurrentWriteError } from '../../../extension/services/errors'
 
 /**
  * 串行化「加载先行 + 写前重读」队列（17 方案阶段 1，P1-1/P1-2 修复的共享契约）：
@@ -99,5 +100,46 @@ describe('QueuedStoreMutations', () => {
     )
     expect(await queue.run(() => 42)).toBe(42)
     expect(await queue.run(async () => 'ok')).toBe('ok')
+  })
+
+  it('并发冲突（ConcurrentWriteError）：重读后重放，第 3 次成功', async () => {
+    const reread = vi.fn(async () => undefined)
+    const queue = new QueuedStoreMutations(async () => undefined, reread)
+    let attempts = 0
+    const result = await queue.run(() => {
+      attempts += 1
+      if (attempts < 3) {
+        throw new ConcurrentWriteError('conflict')
+      }
+      return 'ok'
+    })
+    expect(result).toBe('ok')
+    expect(attempts).toBe(3)
+    // 每次重放前都重新读过（不会带着陈旧状态重算）
+    expect(reread).toHaveBeenCalledTimes(3)
+  })
+
+  it('并发冲突超过重试上限：如实抛给调用方（不无限重试）', async () => {
+    const queue = new QueuedStoreMutations(
+      async () => undefined,
+      async () => undefined
+    )
+    const mutate = vi.fn(() => {
+      throw new ConcurrentWriteError('conflict')
+    })
+    await expect(queue.run(mutate)).rejects.toThrow(ConcurrentWriteError)
+    expect(mutate).toHaveBeenCalledTimes(3) // 首次 + 2 次重试
+  })
+
+  it('非并发冲突错误不重试（一次即抛）', async () => {
+    const queue = new QueuedStoreMutations(
+      async () => undefined,
+      async () => undefined
+    )
+    const mutate = vi.fn(() => {
+      throw new Error('boom')
+    })
+    await expect(queue.run(mutate)).rejects.toThrow('boom')
+    expect(mutate).toHaveBeenCalledTimes(1)
   })
 })

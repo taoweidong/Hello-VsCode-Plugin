@@ -7,13 +7,22 @@ import {
 } from '../../services/stores/jsonEnvelopeStore'
 import { QueuedStoreMutations } from '../../services/stores/queuedFileStore'
 import { writeJsonAtomic } from '../../services/stores/atomicWrite'
+import { createDataFileWatcher } from '../../services/dataFileWatcher'
 import { reasonOf } from '../../services/errors'
+import {
+  ABSORB_NOOP,
+  LEGACY_QUICK_COMMANDS_FILE,
+  readJsonIfExists,
+  type AbsorbResult,
+} from '../../services/legacyWorkspaceFiles'
 
 /**
  * 快捷命令（v3.5，16 方案）：终端命令收藏 + 别名 + 显式分组 + 单击在终端执行。
  *
  * - 存储契约与收藏夹同口径：信封 { schemaVersion, groups, commands } + 原子写，
- *   损坏复制 .bak 后按空数据继续；无工作区回退 globalState（双实现）；
+ *   损坏复制 .bak 后按空数据继续；落点恒为 globalStorage 明文 JSON（21 方案 /
+ *   v5.4.0：与工作区无关的全局唯一落点，装配分支已删除）；旧 globalState 数据由
+ *   激活期 migrateQuickCommandsMementoToFile 一次性迁移；
  * - 分组为薄实体（名称 + 数组序），命令必属某组（null = 未分组），
  *   分组删除时组内命令回落未分组；
  * - 命令原样存取仅 trim 首尾空白（16 方案 A3）；去重按 trim 后全文精确匹配；
@@ -60,9 +69,9 @@ export const QUICK_COMMANDS_SCHEMA_VERSION = 1
 export const MAX_QUICK_COMMANDS = 200
 /** 分组上限：超出拒绝新增（读取侧保留前 N 个）。 */
 export const MAX_QUICK_COMMAND_GROUPS = 50
-/** 快捷命令数据文件（相对工作区根；单一来源 STORAGE.quickCommandsFileName，导出别名供测试）。 */
-export const QUICK_COMMANDS_FILE_NAME = STORAGE.quickCommandsFileName
-/** 无工作区时 globalState 的存储键（同上）。 */
+/** 全局数据文件在 globalStorage 目录下的文件名（21 方案唯一落点，导出别名供测试）。 */
+export const QUICK_COMMANDS_GLOBAL_FILE_NAME = STORAGE.quickCommandsGlobalFileName
+/** 旧 globalState 的存储键（仅供激活期一次性迁移读取旧数据）。 */
 export const QUICK_COMMANDS_MEMENTO_KEY = STORAGE.quickCommandsMementoKey
 
 /** 说明字段上限（超长截断而非拒绝，避免手改 JSON 后整条丢失）。 */
@@ -227,7 +236,7 @@ function normalizeCommandList(
   return items
 }
 
-/** 快捷命令数据源抽象（双实现：工作区文件 + globalStorage 明文文件，17 方案阶段 4）。 */
+/** 快捷命令数据源抽象（21 方案后仅一个实现：globalStorage 明文文件；接口保留供测试注入）。 */
 export interface IQuickCommandsStore {
   load(): Promise<QuickCommandsData>
   save(data: QuickCommandsData): Promise<void>
@@ -256,7 +265,7 @@ function parseQuickCommandsContent(
   return { ok: false, reason: '根节点不是含 groups/commands 数组的信封对象' }
 }
 
-/** 默认数据源：工作区 `.vscode/quick-commands.json`（损坏契约与收藏夹一致）。 */
+/** 数据源：globalStorage 目录下的明文 JSON（21 方案唯一落点；损坏契约与收藏夹一致）。 */
 export class JsonQuickCommandsStore implements IQuickCommandsStore {
   private readonly inner: JsonEnvelopeFileStore<QuickCommandsData>
 
@@ -291,28 +300,147 @@ export class JsonQuickCommandsStore implements IQuickCommandsStore {
 }
 
 /**
- * 备用数据源：无工作区时落到 globalStorage 目录下的明文 JSON（17 方案阶段 4
- * 对齐 15 方案收藏夹先例——所有场景都是可手动拷贝的明文 JSON；旧的 globalState
- * 回退经激活期 migrateQuickCommandsMementoToFile 一次性迁移）。
+ * 装配：恒为 globalStorage 明文 JSON（21 方案 / v5.4.0——落点与工作区无关，
+ * 分支已删除；`writeJsonAtomic` 自带 createDirectory，目录不保证预建也无妨）。
  */
-export class GlobalJsonQuickCommandsStore extends JsonQuickCommandsStore {}
-
-/** 装配：有工作区 → 工作区文件；无工作区 → globalStorage 明文 JSON。 */
 export function createQuickCommandsStore(
   context: vscode.ExtensionContext,
   options: { onWarning?: (message: string) => void } = {}
 ): IQuickCommandsStore {
-  const root = vscode.workspace.workspaceFolders?.[0]?.uri
-  if (root) {
-    return new JsonQuickCommandsStore(
-      vscode.Uri.joinPath(root, ...QUICK_COMMANDS_FILE_NAME.split('/')),
-      options
-    )
-  }
-  return new GlobalJsonQuickCommandsStore(
+  return new JsonQuickCommandsStore(
     vscode.Uri.joinPath(context.globalStorageUri, STORAGE.quickCommandsGlobalFileName),
     options
   )
+}
+
+/**
+ * 激活期一次性「吸收」工作区旧数据文件（21 方案 §6.3 / v5.4.0）：
+ * 把当前工作区的 `.vscode/quick-commands.json` 合并进全局文件。
+ *
+ * 契约：
+ * - 幂等：`workspaceState` 打标（同一工作区只吸收一次）；标记丢失时靠
+ *   「分组按 name 复用、命令按 command 全文去重」保证重复吸收不产生重复数据；
+ * - 旧文件**不删不改名**；全局文件写成功才打标，写失败不打标、下次激活重试；
+ * - 分组按 name（trim 后）匹配现有分组：命中则复用其 id，未命中的新建；旧 id 与
+ *   现有分组冲突时换新 id，并同步重映射组内命令的 groupId（不留悬空引用）；
+ * - 旧文件损坏 → 跳过合并、不打标、不删文件，只告警（激活不受影响）；
+ * - 超出双上限时裁剪并在告警中给出丢弃数（被裁掉分组的命令回落未分组）。
+ */
+export async function absorbWorkspaceQuickCommandsFile(
+  context: vscode.ExtensionContext,
+  store: IQuickCommandsStore,
+  options: {
+    onWarning?: (message: string) => void
+    onMerged?: (result: AbsorbResult) => void
+  } = {}
+): Promise<AbsorbResult> {
+  const markerKey = STORAGE.quickCommandsAbsorbMarkerKey
+  if (context.workspaceState.get<boolean>(markerKey) === true) {
+    return ABSORB_NOOP
+  }
+  const root = vscode.workspace.workspaceFolders?.[0]?.uri
+  if (!root) {
+    return ABSORB_NOOP
+  }
+  const legacyFileUri = vscode.Uri.joinPath(root, ...LEGACY_QUICK_COMMANDS_FILE.split('/'))
+  const read = await readJsonIfExists(legacyFileUri)
+  if (read.status === 'missing') {
+    await context.workspaceState.update(markerKey, true)
+    return ABSORB_NOOP
+  }
+  if (read.status === 'invalid') {
+    options.onWarning?.(
+      `旧工作区快捷命令文件无法解析（${read.reason}），本次跳过合并；原文件已保留，修复后下次激活重试。`
+    )
+    return { found: true, added: 0, skipped: 0, legacyFileUri }
+  }
+  const parsed = parseQuickCommandsContent(read.value, (message) => options.onWarning?.(message))
+  if (!parsed.ok) {
+    options.onWarning?.(
+      `旧工作区快捷命令文件形态不符（${parsed.reason}），本次跳过合并；原文件已保留。`
+    )
+    return { found: true, added: 0, skipped: 0, legacyFileUri }
+  }
+
+  const existing = await store.load()
+  const groupByName = new Map(existing.groups.map((group) => [group.name, group]))
+  const usedGroupIds = new Set(existing.groups.map((group) => group.id))
+  const groupIdRemap = new Map<string, string>()
+  const freshGroups: QuickCommandGroup[] = []
+  for (const group of parsed.value.groups) {
+    const same = groupByName.get(group.name)
+    if (same) {
+      groupIdRemap.set(group.id, same.id) // 同名分组直接归并，不新建
+      continue
+    }
+    const id = usedGroupIds.has(group.id) ? randomUUID() : group.id
+    usedGroupIds.add(id)
+    groupIdRemap.set(group.id, id)
+    const created = { ...group, id }
+    freshGroups.push(created)
+    groupByName.set(created.name, created)
+  }
+
+  let skipped = 0
+  const seenCommands = new Set(existing.commands.map((entry) => entry.command))
+  const freshCommands: QuickCommandItem[] = []
+  for (const item of parsed.value.commands) {
+    if (seenCommands.has(item.command)) {
+      skipped += 1
+      continue
+    }
+    seenCommands.add(item.command)
+    freshCommands.push({
+      ...item,
+      groupId: item.groupId ? (groupIdRemap.get(item.groupId) ?? null) : null,
+    })
+  }
+  if (freshGroups.length === 0 && freshCommands.length === 0) {
+    await context.workspaceState.update(markerKey, true)
+    return { found: true, added: 0, skipped, legacyFileUri }
+  }
+
+  let groups = [...existing.groups, ...freshGroups]
+  let commands = [...freshCommands, ...existing.commands]
+  let droppedGroups = 0
+  let droppedCommands = 0
+  if (groups.length > MAX_QUICK_COMMAND_GROUPS) {
+    droppedGroups = groups.length - MAX_QUICK_COMMAND_GROUPS
+    groups = groups.slice(0, MAX_QUICK_COMMAND_GROUPS)
+  }
+  const survivingGroupIds = new Set(groups.map((group) => group.id))
+  commands = commands.map((entry) =>
+    entry.groupId !== null && !survivingGroupIds.has(entry.groupId)
+      ? { ...entry, groupId: null }
+      : entry
+  )
+  if (commands.length > MAX_QUICK_COMMANDS) {
+    droppedCommands = commands.length - MAX_QUICK_COMMANDS
+    commands = commands.slice(0, MAX_QUICK_COMMANDS)
+  }
+  const survivingCommandIds = new Set(commands.map((entry) => entry.id))
+  await store.save({ groups, commands })
+  await context.workspaceState.update(markerKey, true)
+  if (droppedGroups > 0) {
+    options.onWarning?.(
+      `合并后分组数量超上限 ${MAX_QUICK_COMMAND_GROUPS}，已丢弃 ${droppedGroups} 个（组内命令回落未分组）。`
+    )
+  }
+  if (droppedCommands > 0) {
+    options.onWarning?.(
+      `合并后快捷命令数量超上限 ${MAX_QUICK_COMMANDS}，已丢弃 ${droppedCommands} 条。`
+    )
+  }
+  const result: AbsorbResult = {
+    found: true,
+    // added 以「真正落库的条数」为准（上限裁剪可能把刚并入的旧条目又丢掉）
+    added: freshCommands.filter((item) => survivingCommandIds.has(item.id)).length,
+    addedGroups: freshGroups.filter((group) => survivingGroupIds.has(group.id)).length,
+    skipped,
+    legacyFileUri,
+  }
+  options.onMerged?.(result)
+  return result
 }
 
 /**
@@ -473,13 +601,9 @@ export class QuickCommandsService implements vscode.Disposable {
     } = {}
   ) {
     // 数据文件可能被外部手改（「打开数据文件」入口鼓励这么做）——监听后重读内存，
-    // 让树与 QuickPick 在 1s 内跟上；Windows glob 统一正斜杠。
-    this.watcher = vscode.workspace.createFileSystemWatcher(
-      this.store.dataFileUri().fsPath.replace(/\\/g, '/')
-    )
-    this.watcher.onDidChange(() => this.scheduleReload())
-    this.watcher.onDidCreate(() => this.scheduleReload())
-    this.watcher.onDidDelete(() => this.scheduleReload())
+    // 让树与 QuickPick 在 1s 内跟上；21 方案：改用 RelativePattern（落点已在
+    // 工作区外的 globalStorage 目录，绝对路径 glob 在部分平台解析不稳）。
+    this.watcher = createDataFileWatcher(this.store.dataFileUri(), () => this.scheduleReload())
   }
 
   /** 文件变更去抖重读（自身写入触发的事件由签名比对吸收，不会重复渲染）。 */

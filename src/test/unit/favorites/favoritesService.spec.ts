@@ -5,10 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as vscode from 'vscode'
 import { STORAGE } from '../../../extension/constants'
 import {
+  absorbWorkspaceFavoritesFile,
   createFavoritesStore,
   FAVORITES_SCHEMA_VERSION,
   FavoritesService,
-  GlobalJsonFavoritesStore,
   JsonFavoritesStore,
   MAX_FAVORITES,
   migrateFavoritesMementoToFile,
@@ -16,6 +16,7 @@ import {
   type FavoriteItem,
 } from '../../../extension/features/favorites/favoritesService'
 import { __resetStubs, __stubs, createMementoStub } from '../stubs/vscode'
+import { ConcurrentWriteError } from '../../../extension/services/errors'
 
 /**
  * 收藏夹服务（v3.4，13 方案）：存储契约（信封 / 顶层兼容 / 损坏备份）、
@@ -37,8 +38,12 @@ function setWorkspace(root: string): void {
   ]
 }
 
+/**
+ * 21 方案前的历史工作区落点（现仅用于构造「任意路径的 JSON 信封」与本方案的吸收来源；
+ * 生产落点已是 globalStorage 全局文件）。
+ */
 function favoritesFileUri(root: string): vscode.Uri {
-  return vscode.Uri.joinPath(vscode.Uri.file(root), ...STORAGE.favoritesFileName.split('/'))
+  return vscode.Uri.joinPath(vscode.Uri.file(root), '.vscode', 'favorites.json')
 }
 
 async function writeFile(root: string, rel: string, content = ''): Promise<vscode.Uri> {
@@ -149,14 +154,16 @@ describe('normalizeFavoriteList（归一化守卫）', () => {
 })
 
 describe('FavoritesService（业务服务）', () => {
-  it('⑦ 添加单个文件：别名生效、工作区内存相对路径、落盘持久化', async () => {
+  it('⑦ 添加单个文件：别名生效、存绝对 fsPath（21 方案）、落盘持久化', async () => {
     const fileUri = await writeFile(tmpRoot, 'src/index.ts')
     const service = makeService()
     const result = await service.add([fileUri], '入口文件')
     expect(result).toEqual({ added: 1, skipped: 0 })
     const [item] = service.list()
     expect(item?.name).toBe('入口文件')
-    expect(item?.path).toBe(toPosixRel('src/index.ts'))
+    // 21 方案：全局存储里相对路径没有唯一基准（跨工作区会解析到错误文件），一律存绝对
+    expect(item?.path).toBe(fileUri.fsPath)
+    expect(nodePath.isAbsolute(item?.path ?? '')).toBe(true)
     expect(item?.isFolder).toBe(false)
     // 持久化：新实例读回同一条
     const reloaded = makeService()
@@ -172,7 +179,7 @@ describe('FavoritesService（业务服务）', () => {
     const result = await service.add([folderUri, fileUri])
     expect(result.added).toBe(2)
     expect(service.list()[0]?.isFolder).toBe(true)
-    expect(service.list()[0]?.path).toBe(toPosixRel('src'))
+    expect(service.list()[0]?.path).toBe(folderUri.fsPath)
     expect(service.list()[1]?.name).toBe('readme.md')
   })
 
@@ -259,16 +266,16 @@ describe('FavoritesService（业务服务）', () => {
     )
   })
 
-  it('⑮ createFavoritesStore 装配路由：有工作区 → 工作区 JSON；无工作区 → globalStorage JSON', () => {
+  it('⑮ createFavoritesStore 装配：恒指向 globalStorage 全局文件（有工作区也不落 .vscode）', () => {
     setWorkspace(tmpRoot)
     const { context } = makeContext()
     expect(createFavoritesStore(context)).toBeInstanceOf(JsonFavoritesStore)
-    __stubs.workspaceFolders = undefined
     const global = createFavoritesStore(context)
-    expect(global).toBeInstanceOf(GlobalJsonFavoritesStore)
     expect(global.dataFileUri().fsPath).toBe(
       vscode.Uri.joinPath(context.globalStorageUri, STORAGE.favoritesGlobalFileName).fsPath
     )
+    __stubs.workspaceFolders = undefined
+    expect(createFavoritesStore(context).dataFileUri().fsPath).toBe(global.dataFileUri().fsPath)
   })
 
   it('P3-13：无工作区时相对路径无法解析 → 可读错误（不再返回怪异 URI）', async () => {
@@ -348,13 +355,15 @@ describe('FavoritesService（业务服务）', () => {
     }
     expect(service.list()).toHaveLength(MAX_FAVORITES)
     // f199 最新在头部；first.txt 最早，已在尾部被裁掉
-    expect(service.list()[0]?.path).toBe(toPosixRel('f199.txt'))
-    expect(service.list().some((item) => item.path === toPosixRel('first.txt'))).toBe(false)
+    expect(service.list()[0]?.path).toBe(nodePath.join(tmpRoot, 'f199.txt'))
+    expect(service.list().some((item) => item.path === nodePath.join(tmpRoot, 'first.txt'))).toBe(
+      false
+    )
     expect(saved).toHaveLength(MAX_FAVORITES)
   })
 })
 
-describe('GlobalJsonFavoritesStore（无工作区回退，15 方案）', () => {
+describe('JsonFavoritesStore（全局数据源，21 方案唯一实现）', () => {
   function globalFileUri(root: string): vscode.Uri {
     return vscode.Uri.joinPath(vscode.Uri.file(root), STORAGE.favoritesGlobalFileName)
   }
@@ -364,7 +373,7 @@ describe('GlobalJsonFavoritesStore（无工作区回退，15 方案）', () => {
     // 15 方案 §8：显式断言 save 链路调用 createDirectory（原子写先建目录再落盘）
     const createDirectorySpy = vi.spyOn(vscode.workspace.fs, 'createDirectory')
     try {
-      const store = new GlobalJsonFavoritesStore(globalFileUri(globalRoot))
+      const store = new JsonFavoritesStore(globalFileUri(globalRoot))
       const items = [
         {
           id: 'g1',
@@ -390,7 +399,7 @@ describe('GlobalJsonFavoritesStore（无工作区回退，15 方案）', () => {
     await nodeFs.promises.mkdir(globalRoot, { recursive: true })
     await nodeFs.promises.writeFile(globalFileUri(globalRoot).fsPath, '{broken json')
     const warnings: string[] = []
-    const store = new GlobalJsonFavoritesStore(globalFileUri(globalRoot), {
+    const store = new JsonFavoritesStore(globalFileUri(globalRoot), {
       onWarning: (message) => warnings.push(message),
     })
     await expect(store.load()).resolves.toEqual([])
@@ -406,7 +415,7 @@ describe('GlobalJsonFavoritesStore（无工作区回退，15 方案）', () => {
       globalFileUri(globalRoot).fsPath,
       JSON.stringify([{ path: 'C:/out.txt', name: '备忘', addedAt: '2026-11-08T00:00:00Z' }])
     )
-    const store = new GlobalJsonFavoritesStore(globalFileUri(globalRoot))
+    const store = new JsonFavoritesStore(globalFileUri(globalRoot))
     const items = await store.load()
     expect(items).toHaveLength(1)
     expect(items[0]?.name).toBe('备忘')
@@ -415,6 +424,32 @@ describe('GlobalJsonFavoritesStore（无工作区回退，15 方案）', () => {
       await nodeFs.promises.readFile(globalFileUri(globalRoot).fsPath, 'utf8')
     )
     expect(envelope.schemaVersion).toBe(FAVORITES_SCHEMA_VERSION)
+  })
+
+  it('⑳ 并发写保护：load 后文件被别的窗口改写 → save 抛 ConcurrentWriteError（不覆盖）', async () => {
+    const globalRoot = nodePath.join(tmpRoot, 'global-storage')
+    await nodeFs.promises.mkdir(globalRoot, { recursive: true })
+    const store = new JsonFavoritesStore(globalFileUri(globalRoot))
+    await store.load() // 建立 CAS 基线（此刻文件不存在）
+    // 模拟另一个窗口抢先写入：文件从「不存在」变成「存在」
+    await nodeFs.promises.writeFile(
+      globalFileUri(globalRoot).fsPath,
+      JSON.stringify({ schemaVersion: FAVORITES_SCHEMA_VERSION, items: [] })
+    )
+    await expect(store.save([])).rejects.toThrow(ConcurrentWriteError)
+    // 对方数据未被覆盖
+    const onDisk = JSON.parse(
+      await nodeFs.promises.readFile(globalFileUri(globalRoot).fsPath, 'utf8')
+    ) as { schemaVersion: number }
+    expect(onDisk.schemaVersion).toBe(FAVORITES_SCHEMA_VERSION)
+  })
+
+  it('㉑ 并发写保护：save 成功后基线刷新，连续两次保存互不误报', async () => {
+    const globalRoot = nodePath.join(tmpRoot, 'global-storage')
+    await nodeFs.promises.mkdir(globalRoot, { recursive: true })
+    const store = new JsonFavoritesStore(globalFileUri(globalRoot))
+    await store.save([])
+    await expect(store.save([])).resolves.toBeUndefined()
   })
 })
 
@@ -574,11 +609,178 @@ describe('写前重读（17 方案阶段 1，P1-1）', () => {
   })
 })
 
-/* ------------------------------ 辅助 ------------------------------ */
+describe('absorbWorkspaceFavoritesFile（21 方案：工作区旧文件合并）', () => {
+  function globalStore(): JsonFavoritesStore {
+    return new JsonFavoritesStore(
+      vscode.Uri.joinPath(vscode.Uri.file(tmpRoot), 'global-storage', 'favorites.json')
+    )
+  }
 
-function toPosixRel(value: string): string {
-  return value.split('\\').join('/')
-}
+  async function writeLegacy(items: unknown[]): Promise<void> {
+    await nodeFs.promises.writeFile(favoritesFileUri(tmpRoot).fsPath, JSON.stringify(items), 'utf8')
+  }
+
+  it('① 无旧文件：no-op 并打标（后续激活不再 stat）', async () => {
+    const { context, workspaceMemento } = makeContext()
+    const result = await absorbWorkspaceFavoritesFile(context, globalStore())
+    expect(result).toEqual({ found: false, added: 0, skipped: 0 })
+    expect(workspaceMemento.get(STORAGE.favoritesAbsorbMarkerKey)).toBe(true)
+  })
+
+  it('② 合并旧文件：相对路径按工作区根展开为绝对；旧文件保留', async () => {
+    await writeLegacy([
+      { path: 'src/index.ts', name: '入口', isFolder: false, addedAt: '2026-01-01T00:00:00Z' },
+      {
+        path: nodePath.join(tmpRoot, 'abs.txt'),
+        name: '绝对',
+        isFolder: false,
+        addedAt: '2026-01-02T00:00:00Z',
+      },
+    ])
+    const store = globalStore()
+    const { context } = makeContext()
+    const merged: unknown[] = []
+    const result = await absorbWorkspaceFavoritesFile(context, store, {
+      onMerged: (value) => merged.push(value),
+    })
+    expect(result.found).toBe(true)
+    expect(result.added).toBe(2)
+    expect(result.skipped).toBe(0)
+    expect(merged).toHaveLength(1)
+    const items = await store.load()
+    expect(items.map((item) => item.path)).toEqual([
+      nodePath.join(tmpRoot, 'src', 'index.ts'),
+      nodePath.join(tmpRoot, 'abs.txt'),
+    ])
+    expect(nodeFs.existsSync(favoritesFileUri(tmpRoot).fsPath)).toBe(true)
+  })
+
+  it('③ 去重：全局已有同路径 → skipped，不重复入库', async () => {
+    const store = globalStore()
+    await store.save([
+      {
+        id: 'g1',
+        name: '已有',
+        path: nodePath.join(tmpRoot, 'src', 'index.ts'),
+        isFolder: false,
+        addedAt: 't',
+      },
+    ])
+    await writeLegacy([{ path: 'src/index.ts', addedAt: '2026-01-01T00:00:00Z' }])
+    const { context } = makeContext()
+    const result = await absorbWorkspaceFavoritesFile(context, store)
+    expect(result.added).toBe(0)
+    expect(result.skipped).toBe(1)
+    await expect(store.load()).resolves.toHaveLength(1)
+  })
+
+  it('④ 「..」逃逸路径拒绝展开并计入 skipped', async () => {
+    await writeLegacy([{ path: '../outside.txt', addedAt: 't' }])
+    const store = globalStore()
+    const { context } = makeContext()
+    const result = await absorbWorkspaceFavoritesFile(context, store)
+    expect(result.added).toBe(0)
+    expect(result.skipped).toBe(1)
+    await expect(store.load()).resolves.toEqual([])
+  })
+
+  it('⑤ 旧文件损坏：跳过合并、不打标（可重试）、原文件保留', async () => {
+    await nodeFs.promises.writeFile(favoritesFileUri(tmpRoot).fsPath, '{broken', 'utf8')
+    const { context, workspaceMemento } = makeContext()
+    const warnings: string[] = []
+    const result = await absorbWorkspaceFavoritesFile(context, globalStore(), {
+      onWarning: (message) => warnings.push(message),
+    })
+    expect(result.found).toBe(true)
+    expect(result.added).toBe(0)
+    expect(workspaceMemento.get(STORAGE.favoritesAbsorbMarkerKey)).toBeUndefined()
+    expect(warnings.join('\n')).toContain('无法解析')
+    expect(nodeFs.existsSync(favoritesFileUri(tmpRoot).fsPath)).toBe(true)
+  })
+
+  it('⑥ 写失败：不打标（下次激活重试），旧文件保留', async () => {
+    await writeLegacy([{ path: 'a.txt', addedAt: 't' }])
+    const failing = {
+      load: async () => [] as FavoriteItem[],
+      save: async () => failWith('disk full'),
+      dataFileUri: () => vscode.Uri.file('/memory/favorites.json'),
+    }
+    const { context, workspaceMemento } = makeContext()
+    await expect(absorbWorkspaceFavoritesFile(context, failing)).rejects.toThrow('disk full')
+    expect(workspaceMemento.get(STORAGE.favoritesAbsorbMarkerKey)).toBeUndefined()
+    expect(nodeFs.existsSync(favoritesFileUri(tmpRoot).fsPath)).toBe(true)
+  })
+
+  it('⑦ 合并后超上限：按 addedAt 保留最新，added 只计真正落库条数', async () => {
+    // 两侧各自都在上限内（读取侧裁剪不会先动手），合并后才超限 → 触发合并层裁剪
+    const store = globalStore()
+    await store.save(
+      Array.from({ length: 100 }, (_, index) => ({
+        id: `keep-${index}`,
+        name: `全局${index}`,
+        path: nodePath.join(tmpRoot, `keep-${index}.txt`),
+        isFolder: false,
+        addedAt: new Date(Date.UTC(2026, 2, 1, 0, 0, index)).toISOString(),
+      }))
+    )
+    await writeLegacy(
+      Array.from({ length: 150 }, (_, index) => ({
+        path: `f${index}.txt`,
+        addedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+      }))
+    )
+    const warnings: string[] = []
+    const { context } = makeContext()
+    const result = await absorbWorkspaceFavoritesFile(context, store, {
+      onWarning: (message) => warnings.push(message),
+    })
+    expect(warnings.join('\n')).toContain(`超上限 ${MAX_FAVORITES}`)
+    const items = await store.load()
+    expect(items).toHaveLength(MAX_FAVORITES)
+    // 旧工作区里最旧的 50 条被丢弃，较新的 100 条并入；added 只计落库的
+    expect(result.added).toBe(100)
+    expect(items.some((item) => item.path.endsWith('f0.txt'))).toBe(false)
+    expect(items.some((item) => item.path.endsWith('f149.txt'))).toBe(true)
+  })
+
+  it('⑧ 无工作区：no-op 且不打标（之后打开工作区仍需吸收）', async () => {
+    __stubs.workspaceFolders = undefined
+    const { context, workspaceMemento } = makeContext()
+    const result = await absorbWorkspaceFavoritesFile(context, globalStore())
+    expect(result.found).toBe(false)
+    expect(workspaceMemento.get(STORAGE.favoritesAbsorbMarkerKey)).toBeUndefined()
+  })
+})
+
+describe('FavoritesService 文件监听（21 方案 §7：全局文件多窗口/手改同步）', () => {
+  it('外部改写数据文件 → 去抖后自动重读', async () => {
+    const service = makeService()
+    await service.load()
+    await nodeFs.promises.writeFile(
+      favoritesFileUri(tmpRoot).fsPath,
+      JSON.stringify({
+        schemaVersion: FAVORITES_SCHEMA_VERSION,
+        items: [
+          {
+            id: 'ext',
+            name: '外部',
+            path: nodePath.join(tmpRoot, 'ext.txt'),
+            isFolder: false,
+            addedAt: 't',
+          },
+        ],
+      }),
+      'utf8'
+    )
+    expect(__stubs.fileWatchers.length).toBeGreaterThan(0)
+    __stubs.fileWatchers[0]!.__fireChange()
+    await new Promise((resolve) => setTimeout(resolve, 260))
+    expect(service.list().map((item) => item.id)).toEqual(['ext'])
+    service.dispose()
+  })
+})
+
+/* ------------------------------ 辅助 ------------------------------ */
 
 function failWith(message: string): never {
   throw new Error(message)
@@ -590,12 +792,15 @@ function makeContext(
   globalRoot = nodePath.join(tmpRoot, 'global-storage')
 ): {
   memento: ReturnType<typeof createMementoStub>
+  workspaceMemento: ReturnType<typeof createMementoStub>
   context: vscode.ExtensionContext
 } {
   const memento = createMementoStub(initial)
+  const workspaceMemento = createMementoStub()
   const context = {
     globalState: memento,
+    workspaceState: workspaceMemento,
     globalStorageUri: vscode.Uri.file(globalRoot),
   } as unknown as vscode.ExtensionContext
-  return { memento, context }
+  return { memento, workspaceMemento, context }
 }

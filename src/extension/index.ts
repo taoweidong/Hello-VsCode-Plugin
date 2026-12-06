@@ -11,10 +11,12 @@ import { DraftBoxService } from './features/drafts/draftBoxService'
 import { FavoritesService } from './features/favorites/favoritesService'
 import { FavoritesTreeProvider } from './features/favorites/favoritesTreeProvider'
 import {
+  absorbWorkspaceFavoritesFile,
   createFavoritesStore,
   migrateFavoritesMementoToFile,
 } from './features/favorites/favoritesService'
 import {
+  absorbWorkspaceQuickCommandsFile,
   migrateQuickCommandsMementoToFile,
   createQuickCommandsStore,
   QuickCommandsService,
@@ -173,25 +175,62 @@ export function activate(context: vscode.ExtensionContext): void {
   })
 
   // ---------- 收藏夹（v3.4：文件/文件夹路径收藏 + 别名 + 单击跳转，13 方案） ----------
-  const favorites = new FavoritesService(
-    createFavoritesStore(context, {
-      onWarning: (message) => outputChannel.appendLine(`[收藏夹] ${message}`),
-    })
-  )
+  // 21 方案（v5.4.0）：落点与工作区无关——恒为插件 globalStorage 明文 JSON；
+  // 旧工作区文件在打开该工作区时一次性吸收合并（保留原文件、幂等、失败重试）
+  const favoritesStore = createFavoritesStore(context, {
+    onWarning: (message) => outputChannel.appendLine(`[收藏夹] ${message}`),
+  })
+  const favorites = new FavoritesService(favoritesStore)
   context.subscriptions.push(favorites)
-  void favorites.load()
+  void absorbWorkspaceFavoritesFile(context, favoritesStore, {
+    onWarning: (message) => outputChannel.appendLine(`[收藏夹] ${message}`),
+    onMerged: ({ added, skipped, legacyFileUri }) => {
+      outputChannel.appendLine(
+        `[收藏夹] 已把工作区旧数据合并到全局存储：新增 ${added} 条、跳过 ${skipped} 条（旧文件保留：${legacyFileUri?.fsPath ?? '—'}）`
+      )
+      if (added > 0) {
+        void vscode.window.showInformationMessage(
+          `收藏夹数据已合并到全局存储（新增 ${added} 条）。原工作区文件已保留，可自行删除。`
+        )
+      }
+    },
+  })
+    .catch((err: unknown) => {
+      outputChannel.appendLine(
+        `[收藏夹] 工作区旧数据合并失败（旧文件已保留，下次激活重试）：${reasonOf(err)}`
+      )
+    })
+    // 合并完成后再加载，避免首轮 load 读到合并前的旧状态（服务内部已吞加载错误）
+    .then(() => favorites.load())
   const favoritesProvider = new FavoritesTreeProvider(favorites)
   context.subscriptions.push(favoritesProvider)
   registerTreeView(context, outputChannel, VIEW.favoritesViewId, favoritesProvider)
 
   // ---------- 快捷命令（v3.5：终端命令收藏 + 别名 + 分组 + 单击执行，16 方案） ----------
-  const quickCommands = new QuickCommandsService(
-    createQuickCommandsStore(context, {
-      onWarning: (message) => outputChannel.appendLine(`[快捷命令] ${message}`),
-    })
-  )
+  const quickCommandsStore = createQuickCommandsStore(context, {
+    onWarning: (message) => outputChannel.appendLine(`[快捷命令] ${message}`),
+  })
+  const quickCommands = new QuickCommandsService(quickCommandsStore)
   context.subscriptions.push(quickCommands)
-  void quickCommands.load()
+  void absorbWorkspaceQuickCommandsFile(context, quickCommandsStore, {
+    onWarning: (message) => outputChannel.appendLine(`[快捷命令] ${message}`),
+    onMerged: ({ added, addedGroups, skipped, legacyFileUri }) => {
+      outputChannel.appendLine(
+        `[快捷命令] 已把工作区旧数据合并到全局存储：新增 ${added} 条命令 / ${addedGroups ?? 0} 个分组、跳过 ${skipped} 条（旧文件保留：${legacyFileUri?.fsPath ?? '—'}）`
+      )
+      if (added > 0 || (addedGroups ?? 0) > 0) {
+        void vscode.window.showInformationMessage(
+          `快捷命令数据已合并到全局存储（新增 ${added} 条命令）。原工作区文件已保留，可自行删除。`
+        )
+      }
+    },
+  })
+    .catch((err: unknown) => {
+      outputChannel.appendLine(
+        `[快捷命令] 工作区旧数据合并失败（旧文件已保留，下次激活重试）：${reasonOf(err)}`
+      )
+    })
+    .then(() => quickCommands.load())
   const quickCommandsProvider = new QuickCommandsTreeProvider(quickCommands)
   context.subscriptions.push(quickCommandsProvider)
   const quickCommandsTreeView = registerTreeView(

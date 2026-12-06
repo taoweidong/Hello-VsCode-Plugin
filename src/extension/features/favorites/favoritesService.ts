@@ -8,19 +8,28 @@ import {
   type EnvelopeParseResult,
 } from '../../services/stores/jsonEnvelopeStore'
 import { QueuedStoreMutations } from '../../services/stores/queuedFileStore'
+import { createDataFileWatcher } from '../../services/dataFileWatcher'
 import { reasonOf } from '../../services/errors'
+import {
+  ABSORB_NOOP,
+  expandWorkspaceRelative,
+  LEGACY_FAVORITES_FILE,
+  readJsonIfExists,
+  type AbsorbResult,
+} from '../../services/legacyWorkspaceFiles'
 
 /**
  * 收藏夹（v3.4，13 方案；v3.6 存储可迁移增强，15 方案）：文件 / 文件夹路径收藏 + 别名 + 单击跳转。
  *
  * - 存储契约与书签 / 快捷命令同口径：信封 { schemaVersion, items } + 原子写，
  *   损坏复制 .bak 后按空数据继续（绝无备份不覆盖）；顶层旧数组宽容读取；
- * - 数据落点（15 方案：所有场景都是可手动拷贝的明文 JSON）：
- *   有工作区 → `.vscode/favorites.json`；无工作区 → globalStorage 目录下明文 JSON
- *   （GlobalJsonFavoritesStore）；旧 globalState 数据由激活期 migrateFavoritesMementoToFile
- *   一次性迁移（幂等，迁移成功才清旧键）；
- * - 路径：工作区内存 POSIX 相对路径（仓库可迁移），工作区外存绝对 fsPath；
- *   解析时逐工作区文件夹尝试存在性，全未命中回退第一个文件夹；
+ * - 数据落点（21 方案 / v5.4.0：**与工作区无关的全局唯一落点**）：恒为 globalStorage
+ *   目录下的明文 JSON `favorites.json`（即 15 方案的全局文件升为唯一落点）；旧的
+ *   工作区 `.vscode/favorites.json` 由激活期 absorbWorkspaceFavoritesFile 一次性吸收
+ *   合并后不再写入；旧 globalState 数据由 migrateFavoritesMementoToFile 一次性迁移
+ *   （幂等，迁移成功才清旧键）；
+ * - 路径：**新写入一律绝对 fsPath**（全局文件里相对路径没有唯一基准，21 方案 §5）；
+ *   读取侧仍兼容历史相对路径（逐工作区文件夹尝试存在性，全未命中回退第一个文件夹）；
  * - 去重按解析后的绝对路径；上限 200 条，新收藏插头部，超出丢最旧。
  */
 
@@ -29,7 +38,10 @@ export interface FavoriteItem {
   id: string
   /** 别名（展示名，可重命名；默认 basename） */
   name: string
-  /** 工作区内 = POSIX 相对路径；工作区外 = 绝对 fsPath */
+  /**
+   * 绝对 fsPath（21 方案：新写入一律绝对——全局存储里相对路径没有唯一基准，
+   * 跨工作区会被解析到错误文件）；历史数据中的相对路径仍可读（见 resolveFavoriteUri）。
+   */
   path: string
   isFolder: boolean
   /** ISO 时间 */
@@ -40,6 +52,8 @@ export interface FavoriteItem {
 export const FAVORITES_SCHEMA_VERSION = 1
 /** 收藏上限：超出丢最旧（新收藏插头部）。 */
 export const MAX_FAVORITES = 200
+/** 数据文件变更去抖间隔（毫秒；与快捷命令 watch 口径一致）。 */
+const RELOAD_DEBOUNCE_MS = 200
 
 /** 归一化守卫：逐条校验（缺 path / 非 banana 形态整条丢弃），别名回退 basename，上限裁剪。 */
 export function normalizeFavoriteList(
@@ -91,7 +105,7 @@ function normalizeFavoriteItem(entry: unknown): FavoriteItem | undefined {
   }
 }
 
-/** 收藏数据源抽象（双实现：工作区文件 + globalStorage 明文文件）。 */
+/** 收藏数据源抽象（21 方案后仅一个实现：globalStorage 明文文件；接口保留供测试注入）。 */
 export interface IFavoritesStore {
   load(): Promise<FavoriteItem[]>
   save(items: FavoriteItem[]): Promise<void>
@@ -128,7 +142,7 @@ function parseFavoritesContent(
   return { ok: false, reason: '根节点既不是数组，也不是含 items 数组的对象' }
 }
 
-/** 默认数据源：工作区 `.vscode/favorites.json`（损坏契约与共享信封存储一致）。 */
+/** 数据源：globalStorage 目录下的明文 JSON（21 方案唯一落点；损坏契约与共享信封存储一致）。 */
 export class JsonFavoritesStore implements IFavoritesStore {
   private readonly inner: JsonEnvelopeFileStore<FavoriteItem[]>
 
@@ -157,12 +171,6 @@ export class JsonFavoritesStore implements IFavoritesStore {
     return this.fileUri
   }
 }
-
-/**
- * 备用数据源：无工作区时落到 globalStorage 目录下的明文 JSON（v3.6，15 方案——
- * 手动拷贝该文件即可备份/迁移；writeJsonAtomic 自带 createDirectory，无需预建目录）。
- */
-export class GlobalJsonFavoritesStore extends JsonFavoritesStore {}
 
 /**
  * 激活期一次性迁移（15 方案 §3）：把旧 globalState（`extStarter.favorites`）数据
@@ -209,19 +217,126 @@ export async function migrateFavoritesMementoToFile(
   return true
 }
 
-/** 装配：有工作区 → 工作区文件；无工作区 → globalStorage 明文 JSON。 */
+/**
+ * 激活期一次性「吸收」工作区旧数据文件（21 方案 §6.2 / v5.4.0）：
+ * 把当前工作区的 `.vscode/favorites.json` 合并进全局文件，让升级用户零操作迁走数据。
+ *
+ * 契约：
+ * - 幂等：`workspaceState` 打标（同一工作区只吸收一次）；即便标记丢失，按解析后
+ *   绝对路径去重也保证重复吸收不产生重复条目；
+ * - 旧文件**不删不改名**（零 git 噪音、可回退）；只有全局文件写成功才打标，
+ *   写失败 → 不打标、下次激活重试；
+ * - 旧条目相对路径按**该工作区根**展开为绝对（全局文件里相对路径没有唯一基准）；
+ *   无法展开（含「..」段）或重复的计入 skipped；
+ * - 旧文件损坏 → 跳过合并、不打标、不删文件，只告警（激活不受影响）；
+ * - 超出 MAX_FAVORITES 时按 addedAt 保留最新，丢弃数与原因进告警。
+ */
+export async function absorbWorkspaceFavoritesFile(
+  context: vscode.ExtensionContext,
+  store: IFavoritesStore,
+  options: {
+    onWarning?: (message: string) => void
+    onMerged?: (result: AbsorbResult) => void
+  } = {}
+): Promise<AbsorbResult> {
+  const markerKey = STORAGE.favoritesAbsorbMarkerKey
+  if (context.workspaceState.get<boolean>(markerKey) === true) {
+    return ABSORB_NOOP
+  }
+  const root = vscode.workspace.workspaceFolders?.[0]?.uri
+  if (!root) {
+    // 无工作区：不可能存在工作区旧文件，且不能打标（之后打开工作区仍需吸收）
+    return ABSORB_NOOP
+  }
+  const legacyFileUri = vscode.Uri.joinPath(root, ...LEGACY_FAVORITES_FILE.split('/'))
+  const read = await readJsonIfExists(legacyFileUri)
+  if (read.status === 'missing') {
+    // 新用户常态：打标避免每次激活都 stat 一遍
+    await context.workspaceState.update(markerKey, true)
+    return ABSORB_NOOP
+  }
+  if (read.status === 'invalid') {
+    options.onWarning?.(
+      `旧工作区收藏数据文件无法解析（${read.reason}），本次跳过合并；原文件已保留，修复后下次激活重试。`
+    )
+    return { found: true, added: 0, skipped: 0, legacyFileUri }
+  }
+  const parsed = parseFavoritesContent(read.value, (message) => options.onWarning?.(message))
+  if (!parsed.ok) {
+    options.onWarning?.(
+      `旧工作区收藏数据文件形态不符（${parsed.reason}），本次跳过合并；原文件已保留。`
+    )
+    return { found: true, added: 0, skipped: 0, legacyFileUri }
+  }
+  let skipped = 0
+  const expanded: FavoriteItem[] = []
+  for (const item of parsed.value) {
+    const uri = expandWorkspaceRelative(root, item.path)
+    if (!uri) {
+      skipped += 1
+      continue
+    }
+    expanded.push({ ...item, path: uri.fsPath })
+  }
+  const existing = await store.load()
+  const seen = new Set(existing.map((entry) => toPathKey(entry.path)))
+  const fresh: FavoriteItem[] = []
+  for (const item of expanded) {
+    const key = toPathKey(item.path)
+    if (seen.has(key)) {
+      skipped += 1
+      continue
+    }
+    seen.add(key)
+    fresh.push(item)
+  }
+  if (fresh.length === 0) {
+    await context.workspaceState.update(markerKey, true)
+    return { found: true, added: 0, skipped, legacyFileUri }
+  }
+  let merged = [...fresh, ...existing]
+  let dropped = 0
+  if (merged.length > MAX_FAVORITES) {
+    // 跨工作区累积后更容易触顶：按 addedAt 保留最新，且不改变列表原有相对顺序
+    const keepIds = new Set(
+      [...merged]
+        .sort((left, right) =>
+          left.addedAt < right.addedAt ? 1 : left.addedAt > right.addedAt ? -1 : 0
+        )
+        .slice(0, MAX_FAVORITES)
+        .map((item) => item.id)
+    )
+    const before = merged.length
+    merged = merged.filter((item) => keepIds.has(item.id))
+    dropped = before - merged.length
+  }
+  await store.save(merged)
+  await context.workspaceState.update(markerKey, true)
+  if (dropped > 0) {
+    options.onWarning?.(
+      `合并后收藏数量超上限 ${MAX_FAVORITES}，已按添加时间保留最新 ${MAX_FAVORITES} 条，丢弃 ${dropped} 条。`
+    )
+  }
+  // added 以「真正落库的条数」为准（上限裁剪可能把刚并入的旧条目又丢掉）
+  const mergedIds = new Set(merged.map((item) => item.id))
+  const result: AbsorbResult = {
+    found: true,
+    added: fresh.filter((item) => mergedIds.has(item.id)).length,
+    skipped,
+    legacyFileUri,
+  }
+  options.onMerged?.(result)
+  return result
+}
+
+/** 装配：恒为 globalStorage 明文 JSON（21 方案 / v5.4.0——落点与工作区无关，
+ * 分支已删除；`writeJsonAtomic` 自带 createDirectory，目录不保证预建也无妨）。
+ */
 export function createFavoritesStore(
   context: vscode.ExtensionContext,
   options: { onWarning?: (message: string) => void } = {}
 ): IFavoritesStore {
-  const root = vscode.workspace.workspaceFolders?.[0]?.uri
-  if (root) {
-    return new JsonFavoritesStore(
-      vscode.Uri.joinPath(root, ...STORAGE.favoritesFileName.split('/')),
-      options
-    )
-  }
-  return new GlobalJsonFavoritesStore(
+  return new JsonFavoritesStore(
     vscode.Uri.joinPath(context.globalStorageUri, STORAGE.favoritesGlobalFileName),
     options
   )
@@ -230,6 +345,16 @@ export function createFavoritesStore(
 /** 相对路径转 POSIX 分隔（存储形态统一，跨平台可迁移）。 */
 function toPosix(value: string): string {
   return value.split('\\').join('/')
+}
+
+/**
+ * 路径比较键（21 方案）：切正斜杠 + Windows 下统一小写。
+ * Windows 文件系统不区分大小写，`C:\a.ts` 与 `c:\a.ts` 是同一条收藏——
+ * 全局文件跨工作区累积后，只做大小写敏感比较会重复入库。
+ */
+function toPathKey(value: string): string {
+  const posix = toPosix(value)
+  return process.platform === 'win32' ? posix.toLowerCase() : posix
 }
 
 /** 添加结果（命令壳用于提示与集成断言）。 */
@@ -246,6 +371,13 @@ export class FavoritesService implements vscode.Disposable {
 
   private readonly _onDidChange = new vscode.EventEmitter<void>()
   readonly onDidChange = this._onDidChange.event
+
+  /**
+   * 数据文件监听（21 方案 §7）：落点已是与工作区无关的全局文件，多窗口 /
+   * 手改 JSON 都需要跟上——与快捷命令同构（去抖后重读）。
+   */
+  private readonly watcher: vscode.FileSystemWatcher
+  private reloadTimer: ReturnType<typeof setTimeout> | undefined
 
   /**
    * 数据完整性契约（17 方案阶段 1，P1-1）：所有写操作经串行队列
@@ -270,7 +402,29 @@ export class FavoritesService implements vscode.Disposable {
     /** 工作区文件夹提供者（可注入，测试友好；默认第一个工作区文件夹）。 */
     private readonly getWorkspaceFolder: () => vscode.WorkspaceFolder | undefined = () =>
       vscode.workspace.workspaceFolders?.[0]
-  ) {}
+  ) {
+    // 自身写入触发的变更事件由「重读后签名一致 → 不高频重建」吸收，不特殊屏蔽
+    this.watcher = createDataFileWatcher(this.store.dataFileUri(), () => this.scheduleReload())
+  }
+
+  /** 文件变更去抖重读（连写 / 编辑器保存产生的事件合并成一次）。 */
+  private scheduleReload(): void {
+    if (this.reloadTimer) {
+      clearTimeout(this.reloadTimer)
+    }
+    this.reloadTimer = setTimeout(() => {
+      this.reloadTimer = undefined
+      void this.reload()
+    }, RELOAD_DEBOUNCE_MS)
+  }
+
+  /** 重新从存储加载（刷新 / 文件监听共用）；走同一串行队列，与写入互斥。 */
+  async reload(): Promise<void> {
+    await this.mutations.run(async () => {
+      await this.doLoad()
+    })
+    this._onDidChange.fire()
+  }
 
   /** 加载持久化数据（激活时调用；失败保留空列表并记录原因；完成后触发变更事件）。 */
   async load(): Promise<void> {
@@ -328,12 +482,12 @@ export class FavoritesService implements vscode.Disposable {
           skipped += 1
           continue
         }
-        const normalized = toPosix(item.path)
-        if (seen.has(normalized) || this.findByResolvedPath(item.path)) {
+        const key = toPathKey(item.path)
+        if (seen.has(key) || this.findByResolvedPath(item.path)) {
           skipped += 1
           continue
         }
-        seen.add(normalized)
+        seen.add(key)
         fresh.push(item)
         added += 1
       }
@@ -383,8 +537,9 @@ export class FavoritesService implements vscode.Disposable {
   }
 
   /**
-   * 把存储路径解析为可访问 URI：相对路径逐工作区文件夹尝试存在性（fs.stat），
-   * 全未命中回退第一个文件夹；绝对路径（含工作区外收藏）直接 Uri.file。
+   * 把存储路径解析为可访问 URI：绝对路径（含工作区外收藏）直接 Uri.file；
+   * 相对路径逐工作区文件夹尝试存在性（fs.stat），全未命中回退第一个文件夹
+   * ——21 方案后新写入已一律绝对，此分支仅兼容历史数据与手改文件。
    * 文件不存在也返回最佳猜测 URI——由调用方决定错误呈现（如实提示，不静默）。
    * 相对路径含「..」段直接拒绝（P3-14）：手写 / 恶意数据文件可借此逃逸工作区。
    */
@@ -436,13 +591,18 @@ export class FavoritesService implements vscode.Disposable {
     return (await this.resolveFavoriteUri(item)).fsPath
   }
 
-  /** 单条去重判定：同解析形态路径已存在。 */
+  /** 单条去重判定：同解析形态路径已存在（Windows 下忽略大小写，见 toPathKey）。 */
   private findByResolvedPath(storagePath: string): boolean {
-    const normalized = toPosix(storagePath)
-    return this.items.some((entry) => toPosix(entry.path) === normalized)
+    const key = toPathKey(storagePath)
+    return this.items.some((entry) => toPathKey(entry.path) === key)
   }
 
   dispose(): void {
+    if (this.reloadTimer) {
+      clearTimeout(this.reloadTimer)
+      this.reloadTimer = undefined
+    }
+    this.watcher.dispose()
     this._onDidChange.dispose()
   }
 
@@ -457,7 +617,11 @@ export class FavoritesService implements vscode.Disposable {
     this._onDidChange.fire()
   }
 
-  /** 由 URI 构造收藏条目；stat 失败视为不可访问（返回 undefined 计入 skipped）。 */
+  /**
+   * 由 URI 构造收藏条目（21 方案：**一律存绝对 fsPath**——全局存储里相对路径
+   * 没有唯一基准，跨工作区会被解析到错误文件；stat 失败视为不可访问，返回
+   * undefined 计入 skipped）。
+   */
   private async buildItem(uri: vscode.Uri, alias?: string): Promise<FavoriteItem | undefined> {
     let isFolder: boolean // catch 分支直接 return，初值无意义（no-useless-assignment）
     try {
@@ -466,20 +630,13 @@ export class FavoritesService implements vscode.Disposable {
     } catch {
       return undefined
     }
-    const folder = this.containingWorkspaceFolder(uri)
-    const storagePath = folder ? toPosix(path.relative(folder.uri.fsPath, uri.fsPath)) : uri.fsPath
     const fallbackName = path.basename(uri.fsPath) || uri.fsPath
     return {
       id: randomUUID(),
       name: alias && alias.trim().length > 0 ? alias.trim() : fallbackName,
-      path: storagePath,
+      path: uri.fsPath,
       isFolder,
       addedAt: new Date().toISOString(),
     }
-  }
-
-  /** URI 所属工作区文件夹（不在任何文件夹内返回 undefined）。 */
-  private containingWorkspaceFolder(uri: vscode.Uri): vscode.WorkspaceFolder | undefined {
-    return vscode.workspace.getWorkspaceFolder(uri)
   }
 }

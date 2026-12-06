@@ -1,3 +1,5 @@
+import { ConcurrentWriteError } from '../errors'
+
 /**
  * 串行化「加载先行 + 写前重读」变更队列（17 方案阶段 1，修复 P1-1/P1-2）。
  *
@@ -20,6 +22,13 @@ export class QueuedStoreMutations {
   /** 初始加载缓存（只执行一次；失败不缓存，下次变更重试）。 */
   private loaded: Promise<unknown> | undefined
 
+  /**
+   * 并发冲突（ConcurrentWriteError）的最大重试次数（21 方案 §7）：
+   * 全局文件被所有窗口共享，落盘前发现版本已变 → 重读最新状态后重放变更。
+   * 变更闭包都基于「重读后的内存状态」重算，重放安全（事件在落盘成功后触发）。
+   */
+  private static readonly MAX_CONFLICT_RETRIES = 2
+
   constructor(
     /** 完整加载（返回值忽略；服务可返回条数等统计信息）。 */
     private readonly ensureLoaded: () => Promise<unknown>,
@@ -29,12 +38,24 @@ export class QueuedStoreMutations {
   /**
    * 排队执行一次变更：加载先行 → 写前重读 → mutate（含落盘）。
    * 返回 mutate 的返回值；重读或 mutate 抛错时该 Promise reject，队列继续。
+   * ConcurrentWriteError（别的窗口刚改过文件）→ 重读后重放，最多 2 次。
    */
   run<T>(mutate: () => T | Promise<T>): Promise<T> {
     const run = this.queue.then(async () => {
       await this.ensureLoadedOnce()
-      await this.reread()
-      return await mutate()
+      for (let attempt = 0; ; attempt += 1) {
+        await this.reread()
+        try {
+          return await mutate()
+        } catch (err) {
+          if (
+            !(err instanceof ConcurrentWriteError) ||
+            attempt >= QueuedStoreMutations.MAX_CONFLICT_RETRIES
+          ) {
+            throw err
+          }
+        }
+      }
     })
     // 队列自身吞错（调用方仍能从 run 收到错误），前次失败不阻塞后续变更
     this.queue = run.then(

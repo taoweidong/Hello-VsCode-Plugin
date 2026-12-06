@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import * as path from 'path'
 import * as vscode from 'vscode'
 import { writeJsonAtomic } from './atomicWrite'
-import { reasonOf } from '../errors'
+import { ConcurrentWriteError, reasonOf } from '../errors'
 
 /**
  * JSON 信封文件存储（17 方案阶段 2：收藏夹 / 书签 / 快捷命令 / 串口服务器四份
@@ -38,13 +38,86 @@ export interface JsonEnvelopeFileStoreOptions<T> {
   onWarning?: (message: string) => void
 }
 
+/** 文件版本标记（mtime + size；文件不存在时 exists=false）。 */
+interface FileToken {
+  exists: boolean
+  mtimeMs: number
+  size: number
+}
+
+/**
+ * 读取文件版本（CAS 基线）。无法判定时返回 undefined：
+ * 非 FileNotFound 的 IO 错误不阻断写入（fail-open）——宁可写，也别让用户卡死；
+ * 真冲突仍由 QueuedStoreMutations 的写前重读兜底。
+ */
+async function statToken(fileUri: vscode.Uri): Promise<FileToken | undefined> {
+  try {
+    const stat = await vscode.workspace.fs.stat(fileUri)
+    return { exists: true, mtimeMs: stat.mtime, size: stat.size }
+  } catch (err) {
+    if (err instanceof vscode.FileSystemError && err.code === 'FileNotFound') {
+      return { exists: false, mtimeMs: 0, size: 0 }
+    }
+    return undefined
+  }
+}
+
+function sameToken(left: FileToken | undefined, right: FileToken | undefined): boolean {
+  if (!left || !right) {
+    return true // 任一侧未知 → 视为一致（跳过校验）
+  }
+  return left.exists === right.exists && left.mtimeMs === right.mtimeMs && left.size === right.size
+}
+
 export class JsonEnvelopeFileStore<T> {
+  /** 上次读/写后的文件版本（CAS 基线）；tokenKnown=false 时不做校验。 */
+  private token: FileToken | undefined
+  private tokenKnown = false
+
   constructor(
     public readonly fileUri: vscode.Uri,
     private readonly options: JsonEnvelopeFileStoreOptions<T>
   ) {}
 
   async load(): Promise<T> {
+    try {
+      return await this.readValue()
+    } finally {
+      await this.rememberToken()
+    }
+  }
+
+  /**
+   * 原子写 + 并发校验（21 方案 §7）：落盘前比对文件版本，若已被别的窗口改写
+   * 则抛 ConcurrentWriteError（调用方重试），绝不静默覆盖对方数据。
+   * 版本未知（文件不可 stat）时 fail-open，仍依赖写前重读。
+   */
+  async save(value: T): Promise<void> {
+    if (this.tokenKnown) {
+      const current = await statToken(this.fileUri)
+      if (!sameToken(current, this.token)) {
+        throw new ConcurrentWriteError(
+          `${this.options.label}数据文件已被其他窗口修改（${this.fileUri.fsPath}），本次写入已放弃以免覆盖。`
+        )
+      }
+    }
+    await writeJsonAtomic(this.fileUri, this.options.serialize(value))
+    await this.rememberToken()
+  }
+
+  /** 记录当前文件版本（load 后与 save 后各一次，作为下一次写入的 CAS 基线）。 */
+  private async rememberToken(): Promise<void> {
+    const token = await statToken(this.fileUri)
+    if (token) {
+      this.token = token
+      this.tokenKnown = true
+    } else {
+      this.token = undefined
+      this.tokenKnown = false
+    }
+  }
+
+  private async readValue(): Promise<T> {
     let text: string
     try {
       const raw = await vscode.workspace.fs.readFile(this.fileUri)
@@ -74,10 +147,6 @@ export class JsonEnvelopeFileStore<T> {
       return parsed.value
     }
     return this.recoverFromCorruption(parsed.reason)
-  }
-
-  async save(value: T): Promise<void> {
-    await writeJsonAtomic(this.fileUri, this.options.serialize(value))
   }
 
   private warn = (message: string): void => {
