@@ -37,6 +37,11 @@ export enum TreeItemCollapsibleState {
 
 export const QuickPickItemKind = { Separator: -1, Default: 0 } as const
 
+/** 向导返回按钮桩（v5.3.0）：身份稳定即可，图标仅占位。 */
+export const QuickInputButtons = {
+  Back: { iconPath: { id: 'arrow-left' }, tooltip: '返回' },
+} as const
+
 export const ProgressLocation = {
   SourceControl: 1,
   Window: 10,

@@ -56,6 +56,7 @@
   "command.renameQuickCommandGroup.title": "Rename Quick Command Group",
   "command.openQuickCommandsDataFile.title": "Open Quick Commands Data File",
   "command.removeQuickCommandGroup.title": "Remove Quick Command Group",
+  "command.refreshQuickCommands.title": "Refresh Quick Commands",
   "configuration.taskGroupWithSeparator.description": "Group workspace tasks into virtual folders by splitting task labels on the separator.",
   "configuration.taskGroupSeparator.description": "Separator used to split task labels into tree folders (default \"-\"; multi-character separators such as \"--\" are supported).",
   "configuration.taskGroupMaxLevel.description": "Maximum number of grouping levels split from task labels (1-15, default 5; each separator adds one level).",

@@ -107,11 +107,16 @@ describe('QuickCommandsTreeProvider（两级树）', () => {
     expect(isInfo(info) && info.text).toContain('读不出来')
   })
 
-  it('全空 → 单个空态 info 节点', async () => {
+  it('全空 → 返回空数组以触发 viewsWelcome 按钮式空状态', async () => {
     const provider = await loaded()
+    expect(await provider.getChildren()).toEqual([])
+  })
+
+  it('首轮加载未落定 → 加载占位（避免欢迎页闪现）', async () => {
+    const { provider } = makeHost()
     const nodes = await provider.getChildren()
     expect(nodes).toHaveLength(1)
-    expect(isInfo(nodes[0]!)).toBe(true)
+    expect(isInfo(nodes[0]!) && nodes[0]!.text).toContain('正在加载')
   })
 
   it('根节点：分组按数组序在前，「未分组」固定末位且无内容不显示', async () => {
@@ -320,9 +325,9 @@ describe('QuickCommandsTreeProvider（节点身份与 TreeItem.id，v5.2.1）', 
       expect(new Set(childIds).size).toBe(children.length)
     }
 
-    const empty = await loaded()
-    const infoNode = (await empty.getChildren())[0]!
-    expect(empty.getTreeItem(infoNode).id).toBeTruthy()
+    const loading = makeHost().provider
+    const infoNode = (await loading.getChildren())[0]!
+    expect(loading.getTreeItem(infoNode).id).toBeTruthy()
   })
 
   it('命令改名后 TreeItem.id 不变（选中态不丢）', async () => {

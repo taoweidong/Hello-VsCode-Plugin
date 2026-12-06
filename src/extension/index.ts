@@ -193,7 +193,12 @@ export function activate(context: vscode.ExtensionContext): void {
   void quickCommands.load()
   const quickCommandsProvider = new QuickCommandsTreeProvider(quickCommands)
   context.subscriptions.push(quickCommandsProvider)
-  registerTreeView(context, outputChannel, VIEW.quickCommandsViewId, quickCommandsProvider)
+  const quickCommandsTreeView = registerTreeView(
+    context,
+    outputChannel,
+    VIEW.quickCommandsViewId,
+    quickCommandsProvider
+  )
 
   // ---------- Webview 页面装配（M4）：面板上下文 + 序列化器（窗口重载恢复） ----------
   WebviewController.registerSerializer(
@@ -223,6 +228,12 @@ export function activate(context: vscode.ExtensionContext): void {
     taskExplorer,
     favorites,
     quickCommands,
+    revealQuickCommand: (id) => {
+      const node = quickCommandsProvider.nodeForCommand(id)
+      if (node) {
+        void quickCommandsTreeView?.reveal(node, { select: true, expand: true, focus: false })
+      }
+    },
   })
 }
 

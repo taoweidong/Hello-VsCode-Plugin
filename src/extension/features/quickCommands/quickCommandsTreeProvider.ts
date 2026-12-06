@@ -51,6 +51,7 @@ const nodeSignature = (node: QuickCommandTreeNode): string => {
           item.id,
           item.name,
           item.command,
+          item.description ?? '',
           item.groupId ?? '',
           item.addedAt,
           item.useCount ?? 0,
@@ -94,6 +95,9 @@ export class QuickCommandsTreeProvider
       const info = new vscode.TreeItem(node.text, vscode.TreeItemCollapsibleState.None)
       info.iconPath = new vscode.ThemeIcon(node.icon)
       info.id = NODE_KEY.info(node.icon)
+      if (node.icon === 'error') {
+        info.command = { command: COMMAND.refreshQuickCommands, title: '重试加载' }
+      }
       return info
     }
     if (node.kind === 'group') {
@@ -112,11 +116,12 @@ export class QuickCommandsTreeProvider
     const item = node.item
     const lines = splitCommandSequence(item.command)
     const treeItem = new vscode.TreeItem(item.name, vscode.TreeItemCollapsibleState.None)
-    treeItem.description =
-      lines.length > 1
+    treeItem.description = item.description
+      ? singleLine(item.description)
+      : lines.length > 1
         ? `${singleLine(lines[0] ?? '')}（序列 · ${lines.length} 条）`
         : singleLine(item.command)
-    treeItem.iconPath = new vscode.ThemeIcon('terminal')
+    treeItem.iconPath = new vscode.ThemeIcon(lines.length > 1 ? 'list-ordered' : 'terminal')
     // 单击直达：在专用终端执行（带参路由同一命令）
     treeItem.command = {
       command: COMMAND.executeQuickCommand,
@@ -135,9 +140,11 @@ export class QuickCommandsTreeProvider
     treeItem.tooltip = new vscode.MarkdownString(
       [
         `**${item.name}**`,
+        ...(item.description ? [`- 说明：${item.description}`] : []),
         ...commandSection,
         `- 分组：${node.group ? node.group.name : UNGROUPED_LABEL}`,
-        `- 已执行：${item.useCount ?? 0} 次${item.lastUsedAt ? `（最近 ${new Date(item.lastUsedAt).toLocaleString()}）` : ''}`,
+        `- 触发方式：${lines.length > 1 ? `单击逐条执行（${lines.length} 条，间隔 300ms）` : '单击在终端执行'}`,
+        `- 状态：${item.useCount ? `已执行 ${item.useCount} 次 · 最近 ${new Date(item.lastUsedAt ?? item.addedAt).toLocaleString()}` : '从未执行'}`,
         `- 收藏于：${new Date(item.addedAt).toLocaleString()}`,
       ].join('\n')
     )
@@ -170,12 +177,14 @@ export class QuickCommandsTreeProvider
     if (this.quickCommands.loadError) {
       return [this.infoNode(`快捷命令数据加载失败：${this.quickCommands.loadError}`, 'error')]
     }
+    if (!this.quickCommands.isLoaded) {
+      return [this.infoNode('正在加载快捷命令…', 'sync~spin')]
+    }
     const commands = this.quickCommands.listCommands()
     const groups = this.quickCommands.listGroups()
     if (groups.length === 0 && commands.length === 0) {
-      return [
-        this.infoNode('暂无快捷命令：命令面板「新增快捷命令」，或在终端选中命令后收藏', 'terminal'),
-      ]
+      // 18 方案：空数组触发 viewsWelcome（可点击的按钮式空状态）。
+      return []
     }
     // 一次分桶替代逐分组 filter（分组 × 命令 的重复扫描）
     const byGroup = new Map<string | null, QuickCommandItem[]>()
@@ -210,6 +219,23 @@ export class QuickCommandsTreeProvider
     // 分组与命令节点的 key 一次留存：分组分支不再单独清理，避免误删命令节点
     this.nodeCache.retain([...keys, ...commands.map((item) => NODE_KEY.command(item))])
     return nodes
+  }
+
+  /** 新增后定位：按 id 找到当前树节点（渲染签名稳定，v5.2.1 起节点身份可复用）。 */
+  nodeForCommand(id: string): QuickCommandTreeNode | undefined {
+    const item = this.quickCommands.listCommands().find((entry) => entry.id === id)
+    if (!item) return undefined
+    const group = item.groupId ? (this.quickCommands.getGroup(item.groupId) ?? null) : null
+    return this.nodeCache.sync(NODE_KEY.command(item), () => ({ kind: 'command', item, group }))
+  }
+
+  /** TreeView.reveal 需要父链：命令 → 分组 → 根。 */
+  getParent(element: QuickCommandTreeNode): QuickCommandTreeNode | undefined {
+    if (element.kind !== 'command') return undefined
+    const groupId = element.item.groupId
+    return this.rootNodes().find(
+      (node) => node.kind === 'group' && (node.group?.id ?? null) === groupId
+    )
   }
 
   private infoNode(text: string, icon: string): QuickCommandTreeNode {

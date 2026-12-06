@@ -9,6 +9,7 @@ import {
 import { registerQuickCommandsCommands } from '../../../extension/commands/quickCommandsCommands'
 import type { CommandRegistrar } from '../../../extension/commands/shared'
 import { __resetStubs, __stubs } from '../stubs/vscode'
+import { fakeWizardPickFactory, type FakeWizardPick } from './wizardTestUtils'
 
 /**
  * 快捷命令命令壳（v3.5，16 方案 §6.2）：新增三步流程、选区捕获降级、
@@ -46,6 +47,8 @@ interface Host {
   service: QuickCommandsService
   registered: Map<string, (...args: unknown[]) => unknown>
   run: (id: string, ...args: unknown[]) => Promise<unknown>
+  picks: FakeWizardPick[]
+  revealed: string[]
 }
 
 function makeHost(data: { groups?: GroupSeed[]; commands?: ItemSeed[] } = {}): Host {
@@ -68,16 +71,94 @@ function makeHost(data: { groups?: GroupSeed[]; commands?: ItemSeed[] } = {}): H
   const service = new QuickCommandsService(store)
   const registered = new Map<string, (...args: unknown[]) => unknown>()
   const register: CommandRegistrar = (id, callback) => registered.set(id, callback)
-  registerQuickCommandsCommands(register, { quickCommands: service })
+  const wizard = fakeWizardPickFactory()
+  const revealed: string[] = []
+  registerQuickCommandsCommands(register, {
+    quickCommands: service,
+    createQuickPick: wizard.factory,
+    revealCommand: (id) => revealed.push(id),
+  })
   return {
     service,
     registered,
     run: (id, ...args) => Promise.resolve(registered.get(id)!(...args)),
+    picks: wizard.picks,
+    revealed,
   }
 }
 
+/** 假服务的方法调用记录（makeFakeHost 每次重建时清空，跨 describe 共享）。 */
+let calls: Record<string, unknown[]> = {}
+
 function recordedOf(kind: string): { kind: string; args: unknown[] }[] {
   return __stubs.recorded.filter((entry) => entry.kind === kind)
+}
+
+/** 最小假服务驱动的宿主：录制服务调用，供状态矩阵与新增分支用例共享。 */
+function makeFakeHost(overrides: Record<string, (...args: unknown[]) => unknown> = {}): Host {
+  calls = {}
+  const record =
+    (name: string) =>
+    (...args: unknown[]) => {
+      calls[name] = args
+      return undefined
+    }
+  const item: QuickCommandItem = {
+    id: 'c1',
+    name: 'push',
+    command: 'git push',
+    groupId: null,
+    addedAt: '2026-01-01T00:00:00.000Z',
+  }
+  const methods: Record<string, (...args: unknown[]) => unknown> = {
+    load: async () => ({ groups: [], commands: [] }),
+    listCommands: () => [] as QuickCommandItem[],
+    listGroups: () => [] as never[],
+    addCommand: async () => ({ status: 'added', item }),
+    execute: () => undefined,
+    updateCommandText: async () => 'updated',
+    updateCommandMeta: async () => true,
+    restoreCommand: async () => true,
+    reload: async () => undefined,
+    renameCommand: async () => true,
+    moveCommandToGroup: async () => true,
+    removeCommand: async () => true,
+    createGroup: async () => ({
+      status: 'created',
+      group: { id: 'gn', name: '新组', createdAt: '2026-01-01T00:00:00.000Z' },
+    }),
+    renameGroup: async () => 'renamed',
+    removeGroup: async () => true,
+    ensureDataFile: () => undefined,
+    dataFileUri: () => vscode.Uri.file('/memory/quick-commands.json'),
+  }
+  // 全部方法（含覆写）统一「先录制再委托」，calls 可断言
+  const wrapped = Object.fromEntries(
+    Object.entries({ ...methods, ...overrides }).map(([name, fn]) => [
+      name,
+      (...args: unknown[]) => {
+        record(name)(...args)
+        return fn(...args)
+      },
+    ])
+  )
+  const service = wrapped as unknown as QuickCommandsService
+  const registered = new Map<string, (...args: unknown[]) => unknown>()
+  const register: CommandRegistrar = (id, callback) => registered.set(id, callback)
+  const wizard = fakeWizardPickFactory()
+  const revealed: string[] = []
+  registerQuickCommandsCommands(register, {
+    quickCommands: service,
+    createQuickPick: wizard.factory,
+    revealCommand: (id) => revealed.push(id),
+  })
+  return {
+    service,
+    registered,
+    run: (id, ...args) => Promise.resolve(registered.get(id)!(...args)),
+    picks: wizard.picks,
+    revealed,
+  }
 }
 
 /** 立即注册 copySelection 行为（桥接用例）。 */
@@ -114,14 +195,13 @@ describe('快捷命令命令壳（v3.5）', () => {
     })
 
     it('命令步骤取消 → 不入库且不再消费后续应答', async () => {
-      const { service, run } = makeHost()
+      const { service, run, picks } = makeHost()
       await service.load()
 
-      await run('extStarter.addQuickCommand') // 队列空 → InputBox 取消
+      await run('extStarter.addQuickCommand') // 队列空 → 向导首步取消
 
       expect(service.listCommands()).toEqual([])
-      expect(recordedOf('showInputBox')).toHaveLength(1)
-      expect(recordedOf('showQuickPick')).toHaveLength(0) // 未进入分组步骤
+      expect(picks).toHaveLength(1) // 未进入别名 / 说明 / 分组步骤
     })
 
     it('组内「新建分组…」：输入新组名 → 建组并归组', async () => {
@@ -135,8 +215,8 @@ describe('快捷命令命令壳（v3.5）', () => {
       expect(service.listCommands()[0]!.groupId).toBe(service.listGroups()[0]!.id)
     })
 
-    it('重复命令文本 → 提示已存在且不入库', async () => {
-      const { service, run } = makeHost({
+    it('重复命令文本 → 首步实时提示且不入库', async () => {
+      const { service, run, picks } = makeHost({
         commands: [{ id: 'c1', name: 'push', command: 'git push', groupId: null }],
       })
       await service.load()
@@ -145,27 +225,26 @@ describe('快捷命令命令壳（v3.5）', () => {
       await run('extStarter.addQuickCommand')
 
       expect(service.listCommands()).toHaveLength(1)
-      expect(recordedOf('showInformationMessage').at(-1)!.args[0]).toMatchObject({
-        message: expect.stringContaining('已存在'),
-      })
+      expect(picks[0]!.validationMessage).toContain('已存在相同命令')
     })
   })
 
   describe('captureTerminalSelection（选区捕获）', () => {
-    it('无活动终端 → 提示后降级粘贴输入框（Review Focus 3，评审修正）', async () => {
-      const { service, run } = makeHost()
+    it('无活动终端 → 向导首步提示输入/粘贴（不再弹两个浮层）', async () => {
+      const { service, run, picks } = makeHost()
       await service.load()
       __stubs.activeTerminal = undefined
-      // 首个应答被「无活动终端」toast 消费（桩的提示框同样读队列），随后进入降级流程
-      __stubs.dialogQueue.push(undefined, 'ls -la', 'ls', groupPick(null))
+      __stubs.dialogQueue.push('ls -la', 'ls', groupPick(null))
 
       await run('extStarter.captureTerminalSelection')
 
-      expect(recordedOf('showInformationMessage')[0]!.args[0]).toMatchObject({
-        message: expect.stringContaining('终端'),
-      })
-      // 降级粘贴框 + 别名输入框共 2 次
-      expect(recordedOf('showInputBox')).toHaveLength(2)
+      expect(picks[0]!.placeholder).toContain('终端选区')
+      expect(picks[0]!.placeholder).toContain('剪贴板')
+      expect(
+        recordedOf('showInformationMessage').some((entry) =>
+          String((entry.args[0] as { message?: string }).message).includes('没有活动的终端')
+        )
+      ).toBe(false)
       expect(service.listCommands()[0]!.command).toBe('ls -la')
     })
 
@@ -188,8 +267,8 @@ describe('快捷命令命令壳（v3.5）', () => {
       expect(__stubs.clipboard).toBe('') // 备份（空）已恢复
     })
 
-    it('有终端 + 桥接无选区 → 降级粘贴 InputBox（placeholder 提示）', async () => {
-      const { service, run } = makeHost()
+    it('有终端 + 桥接无选区 → 向导首步提示粘贴', async () => {
+      const { service, run, picks } = makeHost()
       await service.load()
       __stubs.activeTerminal = new (await import('../stubs/vscode')).Terminal('QuickCommand')
       stubCopySelection(() => {})
@@ -197,9 +276,7 @@ describe('快捷命令命令壳（v3.5）', () => {
 
       await run('extStarter.captureTerminalSelection')
 
-      expect(recordedOf('showInputBox')[0]!.args[0]).toMatchObject({
-        placeHolder: expect.stringContaining('粘贴'),
-      })
+      expect(picks[0]!.placeholder).toContain('剪贴板')
       expect(service.listCommands()[0]!.command).toBe('ls -la')
     })
   })
@@ -258,20 +335,18 @@ describe('快捷命令命令壳（v3.5）', () => {
       expect(recordedOf('terminalSendText')).toHaveLength(1)
     })
 
-    it('editQuickCommand：更新命令文本；与其他条目冲突 → 提示已存在', async () => {
-      const { service, run } = makeHost({
+    it('editQuickCommand：更新命令文本；与其他条目冲突 → 首步实时提示且不改动', async () => {
+      const { service, run, picks } = makeHost({
         commands: [item, { ...item, id: 'c2', name: 'pwd', command: 'pwd' }],
       })
       await service.load()
-      __stubs.dialogQueue.push('git pull --rebase')
+      __stubs.dialogQueue.push({ __value: 'git pull --rebase' })
       await run('extStarter.editQuickCommand', service.get('c1'))
       expect(service.get('c1')!.command).toBe('git pull --rebase')
 
-      __stubs.dialogQueue.push('pwd')
+      __stubs.dialogQueue.push({ __value: 'pwd' })
       await run('extStarter.editQuickCommand', service.get('c1'))
-      expect(recordedOf('showInformationMessage').at(-1)!.args[0]).toMatchObject({
-        message: expect.stringContaining('已存在'),
-      })
+      expect(picks.at(-1)!.validationMessage).toContain('已存在相同命令')
       expect(service.get('c1')!.command).toBe('git pull --rebase')
     })
 
@@ -428,23 +503,20 @@ describe('命令序列（v5.1.0：剪贴板多行新增 / 逐条执行条目）'
     })
   })
 
-  it('editQuickCommand：命令序列经剪贴板替换（弹确认 QuickPick）；空剪贴板不改动', async () => {
-    const { service, run } = makeHost({
+  it('editQuickCommand：向导内「从剪贴板读取」整体替换序列；空剪贴板不改动', async () => {
+    const { service, run, picks } = makeHost({
       commands: [{ id: 'c1', name: 'build', command: ['a', 'b'].join(NL) }],
     })
     await service.load()
-    __stubs.dialogQueue.push('从剪贴板替换命令序列')
-    __stubs.clipboard = ['a', 'c', 'd'].join(NL)
+    __stubs.dialogQueue.push({ __clipboard: ['a', 'c', 'd'].join(NL) })
     await run('extStarter.editQuickCommand', service.get('c1')!)
     expect(service.get('c1')!.command).toBe(['a', 'c', 'd'].join(NL))
+    expect(picks[0]!.items).toHaveLength(3) // 逐行预览
 
-    __stubs.dialogQueue.push('从剪贴板替换命令序列')
-    __stubs.clipboard = ''
+    __stubs.dialogQueue.push({ __clipboard: '' })
     await run('extStarter.editQuickCommand', service.get('c1')!)
     expect(service.get('c1')!.command).toBe(['a', 'c', 'd'].join(NL))
-    expect(recordedOf('showWarningMessage').at(-1)!.args[0]).toMatchObject({
-      message: expect.stringContaining('剪贴板为空'),
-    })
+    expect(picks.at(-1)!.validationMessage).toContain('剪贴板为空')
   })
 })
 
@@ -461,7 +533,7 @@ describe('树节点包装解包（v4.0.1：inline / 右键按钮传入节点而�
     await run('extStarter.executeQuickCommand', nodeOf(service.get('c1')!))
     expect(recordedOf('terminalSendText')).toHaveLength(1)
 
-    __stubs.dialogQueue.push('git pull')
+    __stubs.dialogQueue.push({ __value: 'git pull' })
     await run('extStarter.editQuickCommand', nodeOf(service.get('c1')!))
     expect(service.get('c1')!.command).toBe('git pull')
   })
@@ -530,62 +602,6 @@ describe('openQuickCommandsDataFile 错误路径（v5.1.1）', () => {
  */
 describe('快捷命令命令壳：服务状态矩阵与错误分支', () => {
   const err = new Error('EIO: store unavailable')
-  let calls: Record<string, unknown[]> = {}
-
-  function makeFakeHost(overrides: Record<string, (...args: unknown[]) => unknown> = {}): Host {
-    calls = {}
-    const record =
-      (name: string) =>
-      (...args: unknown[]) => {
-        calls[name] = args
-        return undefined
-      }
-    const item: QuickCommandItem = {
-      id: 'c1',
-      name: 'push',
-      command: 'git push',
-      groupId: null,
-      addedAt: '2026-01-01T00:00:00.000Z',
-    }
-    const methods: Record<string, (...args: unknown[]) => unknown> = {
-      load: async () => ({ groups: [], commands: [] }),
-      listCommands: () => [] as QuickCommandItem[],
-      listGroups: () => [] as never[],
-      addCommand: async () => ({ status: 'added', item }),
-      execute: () => undefined,
-      updateCommandText: async () => 'updated',
-      renameCommand: async () => true,
-      moveCommandToGroup: async () => true,
-      removeCommand: async () => true,
-      createGroup: async () => ({
-        status: 'created',
-        group: { id: 'gn', name: '新组', createdAt: '2026-01-01T00:00:00.000Z' },
-      }),
-      renameGroup: async () => 'renamed',
-      removeGroup: async () => true,
-      ensureDataFile: () => undefined,
-      dataFileUri: () => vscode.Uri.file('/memory/quick-commands.json'),
-    }
-    // 全部方法（含覆写）统一「先录制再委托」，calls 可断言
-    const wrapped = Object.fromEntries(
-      Object.entries({ ...methods, ...overrides }).map(([name, fn]) => [
-        name,
-        (...args: unknown[]) => {
-          record(name)(...args)
-          return fn(...args)
-        },
-      ])
-    )
-    const service = wrapped as unknown as QuickCommandsService
-    const registered = new Map<string, (...args: unknown[]) => unknown>()
-    const register: CommandRegistrar = (id, callback) => registered.set(id, callback)
-    registerQuickCommandsCommands(register, { quickCommands: service })
-    return {
-      service,
-      registered,
-      run: (id, ...args) => Promise.resolve(registered.get(id)!(...args)),
-    }
-  }
 
   const recordedOf = (kind: string) => __stubs.recorded.filter((entry) => entry.kind === kind)
   const groupNode = {
@@ -611,14 +627,12 @@ describe('快捷命令命令壳：服务状态矩阵与错误分支', () => {
   })
 
   describe('addQuickCommand（别名 / 分组步骤取消与状态分支）', () => {
-    it('命令文本全空白 → 告警且不进入别名步骤', async () => {
-      const { run } = makeFakeHost()
+    it('命令文本全空白 → 首步实时校验阻断且不进入别名步骤', async () => {
+      const { run, picks } = makeFakeHost()
       __stubs.dialogQueue.push('   ')
       await run('extStarter.addQuickCommand')
+      expect(picks[0]!.validationMessage).toContain('命令文本不能为空')
       expect(calls['addCommand']).toBeUndefined()
-      expect(recordedOf('showWarningMessage').at(-1)?.args[0]).toMatchObject({
-        message: expect.stringContaining('命令文本不能为空'),
-      })
     })
 
     it('别名步骤取消 → 不进入分组选择', async () => {
@@ -666,22 +680,22 @@ describe('快捷命令命令壳：服务状态矩阵与错误分支', () => {
       expect(calls['addCommand']?.[0]).toMatchObject({ groupId: 'g1' })
     })
 
-    it('invalid（空白名）→ 取消建组，不入库', async () => {
+    it('invalid（空白名）→ 不建组，留在分组步骤改选未分组', async () => {
       const { run } = makeFakeHost()
       __stubs.dialogQueue.push('git push', 'push', createGroupPick, '   ')
       await run('extStarter.addQuickCommand')
       expect(calls['createGroup']).toBeUndefined()
-      expect(calls['addCommand']).toBeUndefined()
+      expect(calls['addCommand']?.[0]).toMatchObject({ groupId: null })
     })
 
-    it('cap → 告警分组上限且不入库', async () => {
+    it('cap → 告警分组上限并留在分组步骤改选未分组', async () => {
       const { run } = makeFakeHost({ createGroup: async () => ({ status: 'cap' }) })
       __stubs.dialogQueue.push('git push', 'push', createGroupPick, '构建')
       await run('extStarter.addQuickCommand')
       expect(recordedOf('showWarningMessage').at(-1)?.args[0]).toMatchObject({
         message: expect.stringContaining('上限'),
       })
-      expect(calls['addCommand']).toBeUndefined()
+      expect(calls['addCommand']?.[0]).toMatchObject({ groupId: null })
     })
   })
 
@@ -732,7 +746,7 @@ describe('快捷命令命令壳：服务状态矩阵与错误分支', () => {
     })
   })
 
-  describe('editQuickCommand（序列替换取消 / 剪贴板失败 / 结果状态）', () => {
+  describe('editQuickCommand（向导取消 / 剪贴板失败 / 结果状态）', () => {
     const NL = String.fromCharCode(10)
     const seqItem = {
       kind: 'command' as const,
@@ -746,49 +760,44 @@ describe('快捷命令命令壳：服务状态矩阵与错误分支', () => {
       group: null,
     }
 
-    it('替换确认 QuickPick 选「取消」→ 不改动', async () => {
+    it('首步取消 → 不改动', async () => {
       const { run } = makeFakeHost()
-      __stubs.dialogQueue.push('取消')
+      __stubs.dialogQueue.push(null)
       await run('extStarter.editQuickCommand', seqItem)
       expect(calls['updateCommandText']).toBeUndefined()
     })
 
-    it('序列替换：clipboard.readText 抛错 → showError', async () => {
-      const { run } = makeFakeHost()
-      __stubs.dialogQueue.push('从剪贴板替换命令序列')
+    it('剪贴板读取抛错 → 首步提示错误且不改动', async () => {
+      const { run, picks } = makeFakeHost()
+      __stubs.dialogQueue.push({ __clipboard: 'a\nb' })
       const readSpy = vi.spyOn(vscode.env.clipboard, 'readText').mockRejectedValue(err)
       try {
         await run('extStarter.editQuickCommand', seqItem)
       } finally {
         readSpy.mockRestore()
       }
-      expect(recordedOf('showErrorMessage').at(-1)?.args[0]).toMatchObject({
-        message: expect.stringContaining('EIO'),
-      })
+      expect(picks[0]!.validationMessage).toContain('EIO')
       expect(calls['updateCommandText']).toBeUndefined()
     })
 
-    it('序列替换：超过 50 条上限 → 告警且不改动', async () => {
-      const { run } = makeFakeHost()
-      __stubs.dialogQueue.push('从剪贴板替换命令序列')
-      __stubs.clipboard = Array.from({ length: 51 }, (_, index) => `cmd-${index}`).join(NL)
-      await run('extStarter.editQuickCommand', seqItem)
-      expect(recordedOf('showWarningMessage').at(-1)?.args[0]).toMatchObject({
-        message: expect.stringContaining('最多 50 条'),
+    it('剪贴板超过 50 条上限 → 首步提示上限且不改动', async () => {
+      const { run, picks } = makeFakeHost()
+      __stubs.dialogQueue.push({
+        __clipboard: Array.from({ length: 51 }, (_, i) => `cmd-${i}`).join(NL),
       })
+      await run('extStarter.editQuickCommand', seqItem)
+      expect(picks[0]!.validationMessage).toContain('最多 50 条')
       expect(calls['updateCommandText']).toBeUndefined()
     })
 
     it('单条编辑：updateCommandText 返回 empty / notfound 各给提示', async () => {
       const { run } = makeFakeHost({ updateCommandText: async () => 'empty' as const })
-      __stubs.dialogQueue.push('   ')
+      __stubs.dialogQueue.push({ __value: '   ' })
       await run('extStarter.editQuickCommand', itemNode)
-      expect(recordedOf('showWarningMessage').at(-1)?.args[0]).toMatchObject({
-        message: expect.stringContaining('命令文本不能为空'),
-      })
+      expect(calls['updateCommandText']).toBeUndefined()
 
       const notfound = makeFakeHost({ updateCommandText: async () => 'notfound' as const })
-      __stubs.dialogQueue.push('git pull')
+      __stubs.dialogQueue.push({ __value: 'git pull' })
       await notfound.run('extStarter.editQuickCommand', itemNode)
       expect(recordedOf('showInformationMessage').at(-1)?.args[0]).toMatchObject({
         message: expect.stringContaining('已不存在'),
@@ -797,7 +806,7 @@ describe('快捷命令命令壳：服务状态矩阵与错误分支', () => {
 
     it('单条编辑：updateCommandText 抛错 → showError', async () => {
       const { run } = makeFakeHost({ updateCommandText: async () => Promise.reject(err) })
-      __stubs.dialogQueue.push('git pull')
+      __stubs.dialogQueue.push({ __value: 'git pull' })
       await run('extStarter.editQuickCommand', itemNode)
       expect(recordedOf('showErrorMessage').at(-1)?.args[0]).toMatchObject({
         message: expect.stringContaining('EIO'),
@@ -939,5 +948,231 @@ describe('快捷命令命令壳：服务状态矩阵与错误分支', () => {
       })
       expect(recordedOf('executeCommand')).toHaveLength(0)
     })
+  })
+})
+
+/**
+ * 18 方案新增交互分支：成功 toast 的三个动作、重复命令定位、刷新入口、
+ * move 命令的分组内联新建、快速执行的信息层级，以及原生 QuickPick 工厂。
+ */
+describe('快捷命令命令壳：18 方案新增分支', () => {
+  const err = new Error('EIO: store unavailable')
+  const itemNode = {
+    kind: 'command' as const,
+    item: {
+      id: 'c1',
+      name: 'push',
+      command: 'git push',
+      groupId: null,
+      addedAt: '2026-01-01T00:00:00.000Z',
+    } satisfies QuickCommandItem,
+    group: null,
+  }
+
+  beforeEach(() => __resetStubs())
+
+  it('新增成功 toast：执行 / 撤销 / 执行失败，均只调一次对应服务方法', async () => {
+    const added = makeFakeHost()
+    __stubs.dialogQueue.push('git push', 'push', groupPick(null), '执行')
+    await added.run('extStarter.addQuickCommand')
+    await vi.waitFor(() => expect(calls['execute']).toBeDefined())
+    expect(added.revealed).toEqual(['c1'])
+    expect(calls['restoreCommand']).toBeUndefined()
+
+    const undone = makeFakeHost()
+    __stubs.dialogQueue.push('git push', 'push', groupPick(null), '撤销')
+    await undone.run('extStarter.addQuickCommand')
+    await vi.waitFor(() => expect(calls['restoreCommand']).toBeDefined())
+
+    const failing = makeFakeHost({ execute: async () => Promise.reject(err) })
+    __stubs.dialogQueue.push('git push', 'push', groupPick(null), '执行')
+    await failing.run('extStarter.addQuickCommand')
+    await vi.waitFor(() =>
+      expect(recordedOf('showErrorMessage').at(-1)?.args[0]).toMatchObject({
+        message: expect.stringContaining('EIO'),
+      })
+    )
+  })
+
+  it('重复命令 toast：点「定位已有」在树中选中既有条目', async () => {
+    const host = makeFakeHost({
+      addCommand: async () => ({
+        status: 'duplicate',
+        existing: { id: 'exist-1', name: '已存在' },
+      }),
+    })
+    __stubs.dialogQueue.push('git push', 'push', groupPick(null), '定位已有')
+    await host.run('extStarter.addQuickCommand')
+    await vi.waitFor(() => expect(host.revealed).toEqual(['exist-1']))
+    expect(calls['execute']).toBeUndefined()
+  })
+
+  it('addCommand 返回 invalid → 告警空命令，不触发 toast 动作', async () => {
+    const host = makeFakeHost({ addCommand: async () => ({ status: 'invalid' }) })
+    __stubs.dialogQueue.push('git push', 'push', groupPick(null))
+    await host.run('extStarter.addQuickCommand')
+    expect(recordedOf('showWarningMessage').at(-1)?.args[0]).toMatchObject({
+      message: expect.stringContaining('命令文本不能为空'),
+    })
+  })
+
+  it('refreshQuickCommands：重载成功静默；失败 → showError', async () => {
+    const host = makeFakeHost()
+    await host.run('extStarter.refreshQuickCommands')
+    expect(calls['reload']).toBeDefined()
+
+    const failing = makeFakeHost({ reload: async () => Promise.reject(err) })
+    await failing.run('extStarter.refreshQuickCommands')
+    expect(recordedOf('showErrorMessage').at(-1)?.args[0]).toMatchObject({
+      message: expect.stringContaining('EIO'),
+    })
+  })
+
+  it('moveToGroup 内联新建分组：created / duplicate / invalid / cap 四态', async () => {
+    const groups = [{ id: 'g1', name: 'git', createdAt: 't' }]
+    const created = makeFakeHost({ listGroups: () => groups })
+    __stubs.dialogQueue.push(createGroupPick, '新组名')
+    await created.run('extStarter.moveQuickCommandToGroup', itemNode)
+    expect(calls['createGroup']).toEqual(['新组名'])
+    expect(calls['moveCommandToGroup']).toEqual(['c1', 'gn'])
+
+    const duplicate = makeFakeHost({
+      listGroups: () => groups,
+      createGroup: async () => ({ status: 'duplicate', existing: groups[0] }),
+    })
+    __stubs.dialogQueue.push(createGroupPick, 'git')
+    await duplicate.run('extStarter.moveQuickCommandToGroup', itemNode)
+    expect(calls['moveCommandToGroup']).toEqual(['c1', 'g1'])
+    expect(recordedOf('showInformationMessage').at(-1)?.args[0]).toMatchObject({
+      message: expect.stringContaining('已存在'),
+    })
+
+    const invalid = makeFakeHost({
+      listGroups: () => groups,
+      createGroup: async () => ({ status: 'invalid' }),
+    })
+    __stubs.dialogQueue.push(createGroupPick, '   ')
+    await invalid.run('extStarter.moveQuickCommandToGroup', itemNode)
+    expect(calls['moveCommandToGroup']).toBeUndefined()
+
+    const cap = makeFakeHost({
+      listGroups: () => groups,
+      createGroup: async () => ({ status: 'cap' }),
+    })
+    __stubs.dialogQueue.push(createGroupPick, '新组名')
+    await cap.run('extStarter.moveQuickCommandToGroup', itemNode)
+    expect(calls['moveCommandToGroup']).toBeUndefined()
+    expect(recordedOf('showWarningMessage').at(-1)?.args[0]).toMatchObject({
+      message: expect.stringContaining('上限'),
+    })
+  })
+
+  it('快速执行：最近使用置顶、空分组跳过、说明与状态进 detail，回车执行', async () => {
+    const host = makeFakeHost({
+      listCommands: () => [
+        {
+          id: 'c1',
+          name: 'push',
+          command: 'git push\ngit status',
+          groupId: 'g1',
+          description: '推送并查看',
+          addedAt: 't',
+          useCount: 3,
+          lastUsedAt: '2026-06-01T00:00:00.000Z',
+        },
+        { id: 'c2', name: 'pwd', command: 'pwd\nls', groupId: null, addedAt: 't' },
+      ],
+      listGroups: () => [
+        { id: 'g1', name: 'git', createdAt: 't' },
+        { id: 'empty', name: '空组', createdAt: 't' },
+      ],
+    })
+    await host.run('extStarter.quickRunCommands') // 无应答：录制条目后直接返回
+    const pickRecord = recordedOf('showQuickPick').at(-1)!.args[0] as {
+      items: {
+        label: string
+        description?: string
+        detail?: string
+        item?: QuickCommandItem
+      }[]
+    }
+    const picks = pickRecord.items
+    expect(picks.map((pick) => pick.label)).toEqual([
+      '最近使用',
+      'push',
+      'git',
+      'push',
+      '未分组',
+      'pwd',
+    ])
+    expect(picks[1]!.description).toBe('推送并查看')
+    expect(picks[1]!.detail).toContain('回车逐条执行 · 2 条')
+    expect(picks[1]!.detail).toContain('已执行 3 次')
+    expect(picks[3]!.description).toBe('推送并查看')
+    expect(picks[5]!.description).toBe('pwd（序列 · 2 条）')
+    expect(picks[5]!.detail).toContain('从未执行')
+
+    __stubs.dialogQueue.push(picks[1])
+    await host.run('extStarter.quickRunCommands')
+    expect(calls['execute']).toEqual([picks[1]!.item])
+  })
+
+  it('编辑结果 duplicate → 提示；重命名服务抛错 → showError', async () => {
+    const duplicate = makeFakeHost({ updateCommandText: async () => 'duplicate' })
+    __stubs.dialogQueue.push({ __value: 'git pull' })
+    await duplicate.run('extStarter.editQuickCommand', itemNode)
+    expect(recordedOf('showInformationMessage').at(-1)?.args[0]).toMatchObject({
+      message: expect.stringContaining('已存在相同命令'),
+    })
+
+    const failing = makeFakeHost({ renameCommand: async () => Promise.reject(err) })
+    __stubs.dialogQueue.push('新名')
+    await failing.run('extStarter.renameQuickCommand', itemNode)
+    expect(recordedOf('showErrorMessage').at(-1)?.args[0]).toMatchObject({
+      message: expect.stringContaining('EIO'),
+    })
+  })
+
+  it('未注入测试工厂时走原生 createQuickPick 工厂', async () => {
+    const wizard = fakeWizardPickFactory()
+    const windowStub = vscode.window as unknown as Record<string, unknown>
+    const original = windowStub.createQuickPick
+    windowStub.createQuickPick = wizard.factory
+    try {
+      const registered = new Map<string, (...args: unknown[]) => unknown>()
+      registerQuickCommandsCommands((id, callback) => registered.set(id, callback), {
+        quickCommands: new QuickCommandsService(new FakeStore()),
+      })
+      __stubs.dialogQueue.push('git push', 'push', groupPick(null))
+      await registered.get('extStarter.addQuickCommand')!()
+      expect(wizard.picks).toHaveLength(4)
+    } finally {
+      if (original === undefined) {
+        delete windowStub.createQuickPick
+      } else {
+        windowStub.createQuickPick = original
+      }
+    }
+  })
+
+  it('删除通知点「撤销」：按原条目还原并在树中定位；失败如实提示', async () => {
+    const host = makeFakeHost()
+    __stubs.dialogQueue.push('撤销')
+    await host.run('extStarter.removeQuickCommand', itemNode)
+    await vi.waitFor(() => expect(calls['restoreCommand']).toEqual([itemNode.item]))
+    expect(host.revealed).toEqual(['c1'])
+
+    const skipped = makeFakeHost()
+    await skipped.run('extStarter.removeQuickCommand', itemNode)
+    expect(calls['restoreCommand']).toBeUndefined()
+
+    const failing = makeFakeHost({ restoreCommand: async () => Promise.reject(err) })
+    __stubs.dialogQueue.push('撤销')
+    await failing.run('extStarter.removeQuickCommand', itemNode)
+    await vi.waitFor(() =>
+      expect(recordedOf('showErrorMessage').at(-1)?.args[0]).toMatchObject({
+        message: expect.stringContaining('EIO'),
+      })
+    )
   })
 })

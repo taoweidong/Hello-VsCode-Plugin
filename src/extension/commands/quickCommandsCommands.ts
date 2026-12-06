@@ -1,6 +1,5 @@
 import * as vscode from 'vscode'
 import {
-  isCommandSequence,
   MAX_QUICK_COMMAND_GROUPS,
   MAX_QUICK_COMMANDS,
   MAX_SEQUENCE_LINES,
@@ -11,6 +10,12 @@ import {
   type QuickCommandsService,
 } from '../features/quickCommands/quickCommandsService'
 import { readTerminalSelectionViaClipboard } from '../features/quickCommands/terminalSelection'
+import {
+  runQuickCommandWizard,
+  type QuickCommandWizardInput,
+  type WizardPick,
+  type WizardPickFactory,
+} from '../features/quickCommands/quickCommandWizard'
 import { COMMAND } from '../constants'
 import { requireTreeItem, type CommandRegistrar, showError } from './shared'
 import { reasonOf } from '../services/errors'
@@ -27,7 +32,14 @@ import { reasonOf } from '../services/errors'
 
 export interface QuickCommandsCommandDeps {
   quickCommands: QuickCommandsService
+  /** 新增 / 恢复后在树中展开并选中（index.ts 注入 TreeView.reveal）。 */
+  revealCommand?: (id: string) => void
+  /** 测试注入的 QuickPick 工厂；缺省使用原生 createQuickPick。 */
+  createQuickPick?: WizardPickFactory
 }
+
+const nativePickFactory: WizardPickFactory = () =>
+  vscode.window.createQuickPick() as unknown as WizardPick
 
 function isQuickCommandItem(value: unknown): value is QuickCommandItem {
   return (
@@ -101,33 +113,57 @@ async function pickGroup(
   return { groupId: pick.groupId ?? null }
 }
 
-/** 别名 + 分组两步收集并入库（新增与捕获共用；command 由调用方先行取得）。 */
-async function promptAndAdd(quickCommands: QuickCommandsService, command: string): Promise<void> {
-  const alias = await vscode.window.showInputBox({
-    prompt: '快捷命令别名（留空使用命令首词）',
-    value: command.trim().split(/\s+/)[0]?.slice(0, 20) ?? '',
-  })
-  if (alias === undefined) {
-    return
-  }
-  const group = await pickGroup(quickCommands, { allowCreate: true })
-  if (group === undefined) {
+/**
+ * 四步向导 + 入库（新增 / 序列 / 终端选区共用）。
+ * 成功后通知带「执行 / 撤销」动作，并请求树内定位。
+ */
+async function commitWizard(
+  deps: QuickCommandsCommandDeps,
+  input: QuickCommandWizardInput
+): Promise<void> {
+  const { quickCommands } = deps
+  const result = await runQuickCommandWizard(
+    quickCommands,
+    deps.createQuickPick ?? nativePickFactory,
+    input
+  )
+  if (!result) {
     return
   }
   try {
-    const result = await quickCommands.addCommand({ command, name: alias, groupId: group.groupId })
-    if (result.status === 'added') {
-      const lineCount = splitCommandSequence(result.item.command).length
-      void vscode.window.showInformationMessage(
+    const added = await quickCommands.addCommand(result)
+    if (added.status === 'added') {
+      const lineCount = splitCommandSequence(added.item.command).length
+      deps.revealCommand?.(added.item.id)
+      const message =
         lineCount > 1
-          ? `已收藏命令序列「${result.item.name}」（${lineCount} 条，执行时逐条发送）。`
-          : `已收藏快捷命令「${result.item.name}」。`
-      )
-    } else if (result.status === 'duplicate') {
-      void vscode.window.showInformationMessage(
-        `已存在相同命令：「${result.existing.name}」（不重复收藏）。`
-      )
-    } else if (result.status === 'cap') {
+          ? `已收藏命令序列「${added.item.name}」（${lineCount} 条）`
+          : `已收藏快捷命令「${added.item.name}」`
+      void vscode.window
+        .showInformationMessage(`${message}。`, '执行', '撤销')
+        .then(async (choice) => {
+          if (choice === '执行') {
+            try {
+              await quickCommands.execute(added.item)
+            } catch (err) {
+              showError(err)
+            }
+          } else if (choice === '撤销') {
+            await quickCommands.restoreCommand(added.item).catch(showError)
+          }
+        })
+    } else if (added.status === 'duplicate') {
+      void vscode.window
+        .showInformationMessage(
+          `已存在相同命令：「${added.existing.name}」（不重复收藏）。`,
+          '定位已有'
+        )
+        .then((choice) => {
+          if (choice === '定位已有') {
+            deps.revealCommand?.(added.existing.id)
+          }
+        })
+    } else if (added.status === 'cap') {
       void vscode.window.showWarningMessage(`快捷命令数量已达上限（${MAX_QUICK_COMMANDS} 条）。`)
     } else {
       void vscode.window.showWarningMessage('命令文本不能为空。')
@@ -145,6 +181,15 @@ interface RunPickItem extends vscode.QuickPickItem {
 function buildRunItems(quickCommands: QuickCommandsService): RunPickItem[] {
   const items: RunPickItem[] = []
   const commands = quickCommands.listCommands()
+  // 「最近使用」置顶（≤5 条），与任务管理器「最近运行」同构；无使用记录不进本节。
+  const recent = [...commands]
+    .filter((item) => item.lastUsedAt)
+    .sort((a, b) => (b.lastUsedAt ?? '').localeCompare(a.lastUsedAt ?? ''))
+    .slice(0, 5)
+  if (recent.length > 0) {
+    items.push({ label: '最近使用', kind: vscode.QuickPickItemKind.Separator })
+    items.push(...recent.map((item) => runItemOf(item, undefined)))
+  }
   for (const group of quickCommands.listGroups()) {
     const children = commands.filter((entry) => entry.groupId === group.id)
     if (children.length === 0) {
@@ -161,13 +206,18 @@ function buildRunItems(quickCommands: QuickCommandsService): RunPickItem[] {
   return items
 }
 
-function runItemOf(item: QuickCommandItem, groupName: string): RunPickItem {
+function runItemOf(item: QuickCommandItem, groupName: string | undefined): RunPickItem {
   const lines = splitCommandSequence(item.command)
   const preview = (lines[0] ?? '').replace(/\s+/g, ' ').trim()
+  const trigger = lines.length > 1 ? `回车逐条执行 · ${lines.length} 条` : '回车在终端执行'
+  const status = item.useCount
+    ? `已执行 ${item.useCount} 次 · 最近 ${new Date(item.lastUsedAt ?? item.addedAt).toLocaleDateString()}`
+    : '从未执行'
   return {
     label: item.name,
-    description: lines.length > 1 ? `${preview}（序列 · ${lines.length} 条）` : preview,
-    detail: `${groupName} · 已执行 ${item.useCount ?? 0} 次`,
+    description:
+      item.description || (lines.length > 1 ? `${preview}（序列 · ${lines.length} 条）` : preview),
+    detail: `${groupName ?? '最近使用'} · ${trigger} · ${status}`,
     item,
   }
 }
@@ -179,18 +229,7 @@ export function registerQuickCommandsCommands(
   const { quickCommands } = deps
 
   register(COMMAND.addQuickCommand, async () => {
-    const command = await vscode.window.showInputBox({
-      prompt: '要收藏的命令（单条）',
-      placeHolder: '例如：git push origin main；多行序列请用「新增命令序列（剪贴板多行）」',
-    })
-    if (command === undefined) {
-      return
-    }
-    if (command.trim().length === 0) {
-      void vscode.window.showWarningMessage('命令文本不能为空。')
-      return
-    }
-    await promptAndAdd(quickCommands, command)
+    await commitWizard(deps, {})
   })
 
   // v5.1.0：新增命令序列——读剪贴板多行文本，每行一条，保存为一个多行条目；
@@ -216,29 +255,18 @@ export function registerQuickCommandsCommands(
       )
       return
     }
-    await promptAndAdd(quickCommands, lines.join(String.fromCharCode(10)))
+    await commitWizard(deps, { command: lines.join(String.fromCharCode(10)) })
   })
 
   register(COMMAND.captureTerminalSelection, async () => {
-    if (!vscode.window.activeTerminal) {
-      // 与降级链一致（下一步就是粘贴输入框），不再提示「请重试」自相矛盾（P3-02）
-      void vscode.window.showInformationMessage('没有活动的终端：可直接粘贴命令进行收藏。')
-    }
-    // 降级链（16 方案 §4.2 / 评审修正）：无终端或桥接读不到选区 → 统一走粘贴输入框
-    let commandText: string | undefined
-    if (vscode.window.activeTerminal) {
-      commandText = await readTerminalSelectionViaClipboard()
-    }
-    if (commandText === undefined) {
-      commandText = await vscode.window.showInputBox({
-        prompt: '收藏终端选中命令',
-        placeHolder: '未读到终端选区：请在终端选中命令后重试，或直接粘贴命令',
-      })
-      if (commandText === undefined || commandText.trim().length === 0) {
-        return
-      }
-    }
-    await promptAndAdd(quickCommands, commandText)
+    // 降级链（16 方案 §4.2）：读不到选区不弹第二个浮层，直接在向导首步引导输入 / 粘贴。
+    const commandText = vscode.window.activeTerminal
+      ? await readTerminalSelectionViaClipboard()
+      : undefined
+    await commitWizard(deps, {
+      command: commandText,
+      notice: commandText ? undefined : '未读到终端选区：请键入命令，或点「从剪贴板读取」按钮',
+    })
   })
 
   register(COMMAND.quickRunCommands, async () => {
@@ -249,6 +277,7 @@ export function registerQuickCommandsCommands(
     const picked = (await vscode.window.showQuickPick(buildRunItems(quickCommands), {
       placeHolder: '执行快捷命令…',
       matchOnDescription: true,
+      matchOnDetail: true,
     })) as RunPickItem | undefined
     if (!picked?.item) {
       return
@@ -273,63 +302,51 @@ export function registerQuickCommandsCommands(
   })
 
   register(COMMAND.editQuickCommand, async (arg?: unknown) => {
-    const item = requireTreeItem(arg, isQuickCommandItem, `请从「快捷命令」视图编辑命令文本。`)
+    const item = requireTreeItem(arg, isQuickCommandItem, `请从「快捷命令」视图编辑命令。`)
     if (!item) {
       return
     }
-    let command: string | undefined
-    if (isCommandSequence(item.command)) {
-      // 多行序列无法用单行输入框安全编辑：先把新内容复制到剪贴板，再确认替换
-      const lines = splitCommandSequence(item.command)
-      const replaceLabel = '从剪贴板替换命令序列'
-      const choice = await vscode.window.showQuickPick([replaceLabel, '取消'], {
-        placeHolder: `当前为命令序列（${lines.length} 条）：请先把新内容复制到剪贴板`,
-      })
-      if (choice !== replaceLabel) {
-        return
+    // 编辑合一：命令 / 名称 / 说明 / 分组在同一向导里改；序列首步逐行预览，
+    // 可用「从剪贴板读取」按钮整体替换——不再需要「先复制再回来点编辑」。
+    const edited = await runQuickCommandWizard(
+      quickCommands,
+      deps.createQuickPick ?? nativePickFactory,
+      {
+        command: item.command,
+        name: item.name,
+        description: item.description ?? '',
+        groupId: item.groupId,
+        excludeId: item.id,
       }
-      let text: string
-      try {
-        text = await vscode.env.clipboard.readText()
-      } catch (err) {
-        showError(err)
-        return
-      }
-      const nextLines = splitCommandSequence(text)
-      if (nextLines.length === 0) {
-        void vscode.window.showWarningMessage('剪贴板为空，命令序列未修改。')
-        return
-      }
-      if (nextLines.length > MAX_SEQUENCE_LINES) {
-        void vscode.window.showWarningMessage(
-          `命令序列最多 ${MAX_SEQUENCE_LINES} 条（剪贴板当前 ${nextLines.length} 条）。`
-        )
-        return
-      }
-      command = nextLines.join(String.fromCharCode(10))
-    } else {
-      command = await vscode.window.showInputBox({
-        prompt: '新的命令文本',
-        value: item.command,
-      })
-    }
-    if (command === undefined) {
+    )
+    if (!edited) {
       return
     }
     try {
-      const result = await quickCommands.updateCommandText(item.id, command)
-      if (result === 'duplicate') {
+      const textResult = await quickCommands.updateCommandText(item.id, edited.command)
+      if (textResult === 'duplicate') {
         void vscode.window.showInformationMessage('已存在相同命令，不重复收藏。')
-      } else if (result === 'updated') {
-        const lineCount = splitCommandSequence(command).length
-        void vscode.window.showInformationMessage(
-          lineCount > 1 ? `已更新命令序列（${lineCount} 条）。` : '已更新命令文本。'
-        )
-      } else if (result === 'empty') {
-        void vscode.window.showWarningMessage('命令文本不能为空。')
-      } else if (result === 'notfound') {
-        void vscode.window.showInformationMessage('快捷命令已不存在。')
+        return
       }
+      if (textResult === 'empty') {
+        void vscode.window.showWarningMessage('命令文本不能为空。')
+        return
+      }
+      if (textResult === 'notfound') {
+        void vscode.window.showInformationMessage('快捷命令已不存在。')
+        return
+      }
+      await quickCommands.updateCommandMeta(item.id, {
+        name: edited.name,
+        description: edited.description,
+        groupId: edited.groupId,
+      })
+      const lineCount = splitCommandSequence(edited.command).length
+      void vscode.window.showInformationMessage(
+        lineCount > 1
+          ? `已更新命令序列「${edited.name}」（${lineCount} 条）。`
+          : `已更新「${edited.name}」。`
+      )
     } catch (err) {
       showError(err)
     }
@@ -397,7 +414,20 @@ export function registerQuickCommandsCommands(
     try {
       const removed = await quickCommands.removeCommand(item.id)
       if (removed) {
-        void vscode.window.showInformationMessage(`已删除快捷命令「${item.name}」。`)
+        void vscode.window
+          .showInformationMessage(`已删除快捷命令「${item.name}」。`, '撤销')
+          .then(async (choice) => {
+            if (choice !== '撤销') {
+              return
+            }
+            try {
+              if (await quickCommands.restoreCommand(item)) {
+                deps.revealCommand?.(item.id)
+              }
+            } catch (err) {
+              showError(err)
+            }
+          })
       }
     } catch (err) {
       showError(err)
@@ -495,6 +525,15 @@ export function registerQuickCommandsCommands(
       void vscode.window.showErrorMessage(
         err instanceof Error ? reasonOf(err) : `操作失败：${reasonOf(err)}`
       )
+    }
+  })
+
+  // 18 方案：刷新 / 加载失败重试 / 手改数据文件后的手动同步入口。
+  register(COMMAND.refreshQuickCommands, async () => {
+    try {
+      await quickCommands.reload()
+    } catch (err) {
+      showError(err)
     }
   })
 }

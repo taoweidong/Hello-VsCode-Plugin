@@ -5,6 +5,8 @@ import {
   isCommandSequence,
   MAX_QUICK_COMMAND_GROUPS,
   MAX_QUICK_COMMANDS,
+  MAX_DESCRIPTION_LENGTH,
+  normalizeDescription,
   normalizeQuickCommandData,
   QUICK_COMMANDS_SCHEMA_VERSION,
   QuickCommandsService,
@@ -117,7 +119,7 @@ describe('normalizeQuickCommandData（v3.5 快捷命令守卫）', () => {
         commands: [{ command: 'git push' }, { command: 'npm run build', name: '  构建  ' }],
       })
     )
-    expect(data.commands[0]!.name).toBe('git')
+    expect(data.commands[0]!.name).toBe('git push')
     expect(data.commands[1]!.name).toBe('构建')
   })
 
@@ -196,13 +198,30 @@ describe('normalizeQuickCommandData（v3.5 快捷命令守卫）', () => {
   })
 })
 
-describe('defaultAlias（默认别名）', () => {
+describe('defaultAlias（智能默认别名，18 方案）', () => {
   it.each([
-    ['git push origin main', 'git'],
-    ['  npm   run dev  ', 'npm'],
+    ['git push origin main', 'git push'],
+    ['  npm   run dev  ', 'npm run'],
+    ['ls -la', 'ls'],
+    ['node scripts/build.js', 'node'],
     ['x'.repeat(30), 'x'.repeat(20)],
+    [`cd /usr1${String.fromCharCode(10)}python -V`, 'python ·2条'],
   ])('%s → %s', (command, expected) => {
     expect(defaultAlias(command)).toBe(expected)
+  })
+
+  it('description 归一化：trim / 空值丢弃 / 超长截断', () => {
+    expect(normalizeDescription('  部署用  ')).toBe('部署用')
+    expect(normalizeDescription('  ')).toBeUndefined()
+    expect(normalizeDescription(42)).toBeUndefined()
+    expect(normalizeDescription('x'.repeat(300))).toHaveLength(MAX_DESCRIPTION_LENGTH)
+  })
+
+  it('信封读入保留 description（白名单重建不丢字段）', () => {
+    const data = normalizeQuickCommandData(
+      envelope({ commands: [{ command: 'git push', description: ' 推远端  ' }] })
+    )
+    expect(data.commands[0]!.description).toBe('推远端')
   })
 })
 
@@ -297,7 +316,7 @@ describe('QuickCommandsService（业务服务）', () => {
     expect(result.status).toBe('added')
     if (result.status !== 'added') return
     expect(result.item.command).toBe('git status')
-    expect(result.item.name).toBe('git')
+    expect(result.item.name).toBe('git status')
     expect(store.data.commands).toHaveLength(1)
   })
 
@@ -733,5 +752,89 @@ describe('写前重读（17 方案阶段 1，P1-1）', () => {
     await loading
     expect((await adding).status).toBe('added')
     expect(store.data.commands.some((item) => item.id === 'seed-1')).toBe(true)
+  })
+})
+
+describe('体验优化新增能力（18 方案）', () => {
+  beforeEach(() => {
+    __resetStubs()
+  })
+
+  it('addCommand：说明落盘并触发 onDidAddCommand（供树内定位）', async () => {
+    const { service, store } = makeService()
+    await service.load()
+    const added: string[] = []
+    service.onDidAddCommand((item) => added.push(item.id))
+    expect(service.isLoaded).toBe(true)
+    const result = await service.addCommand({ command: 'git push', description: ' 部署用 ' })
+    expect(result.status).toBe('added')
+    if (result.status !== 'added') return
+    expect(result.item.description).toBe('部署用')
+    expect(store.data.commands[0]!.description).toBe('部署用')
+    expect(added).toEqual([result.item.id])
+  })
+
+  it('updateCommandMeta：名称/说明/分组一次更新；非法字段整笔拒绝', async () => {
+    const { service } = makeService({
+      groups: [{ id: 'g1', name: 'git' }],
+      commands: [{ id: 'c1', name: 'a', command: 'ls' }],
+    })
+    await service.load()
+    expect(
+      await service.updateCommandMeta('c1', {
+        name: ' 推送 ',
+        description: '上线用',
+        groupId: 'g1',
+      })
+    ).toBe(true)
+    const item = service.get('c1')!
+    expect(item).toMatchObject({ name: '推送', description: '上线用', groupId: 'g1' })
+    expect(await service.updateCommandMeta('c1', { name: '  ' })).toBe(false)
+    expect(await service.updateCommandMeta('c1', { groupId: '不存在' })).toBe(false)
+    expect(await service.updateCommandMeta('不存在', { name: 'x' })).toBe(false)
+  })
+
+  it('restoreCommand：按原条目撤销删除；分组已删回落未分组；重复/满额拒绝', async () => {
+    const { service } = makeService({
+      groups: [{ id: 'g1', name: 'git' }],
+      commands: [{ id: 'c1', name: 'push', command: 'git push', groupId: 'g1' }],
+    })
+    await service.load()
+    const removed = service.get('c1')!
+    await service.removeCommand('c1')
+    expect(await service.restoreCommand(removed)).toBe(true)
+    expect(service.get('c1')).toEqual(removed)
+    expect(await service.restoreCommand(removed)).toBe(false)
+    await service.removeGroup('g1')
+    await service.removeCommand('c1')
+    expect(await service.restoreCommand(removed)).toBe(true)
+    expect(service.get('c1')!.groupId).toBeNull()
+  })
+
+  it('reload：手改文件后重读内存并按新数据渲染', async () => {
+    const { service, store } = makeService()
+    await service.load()
+    store.data = {
+      groups: [],
+      commands: [{ id: 'ext', name: '外部', command: 'external', groupId: null, addedAt: 't' }],
+    }
+    await service.reload()
+    expect(service.listCommands().map((item) => item.id)).toEqual(['ext'])
+  })
+
+  it('文件监听：外部变更去抖 0ms 后自动重读（手改 JSON 场景）', async () => {
+    const store = new FakeStore()
+    store.data = { groups: [], commands: [] }
+    const service = new QuickCommandsService(store, { getReloadDebounceMs: () => 0 })
+    await service.load()
+    store.data = {
+      groups: [],
+      commands: [{ id: 'ext', name: '外部', command: 'external', groupId: null, addedAt: 't' }],
+    }
+    expect(__stubs.fileWatchers).toHaveLength(1)
+    __stubs.fileWatchers[0]!.__fireChange()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(service.listCommands().map((item) => item.id)).toEqual(['ext'])
+    service.dispose()
   })
 })

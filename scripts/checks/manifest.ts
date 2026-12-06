@@ -32,6 +32,7 @@ interface ExtensionManifest {
     submenus?: { id: string }[]
     menus: Record<string, ManifestMenuEntry[]>
     keybindings?: { command: string }[]
+    viewsWelcome?: { view: string; contents: string }[]
     views: Record<string, { id: string }[]>
     viewsContainers: { activitybar: { id: string }[] }
     configuration?: { properties?: Record<string, { type?: string; default?: unknown }> }
@@ -127,6 +128,16 @@ export function checkManifestConsistency(root: string): void {
       `视图容器未声明: ${containerId}`
     )
     for (const view of views) viewIds.add(view.id)
+  }
+
+  // 欢迎页（v5.3.0）：view 必须存在，正文里的 command: 链接必须指向已声明命令——
+  // 欢迎页按钮是空状态的唯一入口，拼错命令 ID 在静态检查阶段就要拦截。
+  for (const welcome of pkg.contributes.viewsWelcome ?? []) {
+    assert(viewIds.has(welcome.view), `欢迎页引用未声明视图: ${welcome.view}`)
+    for (const match of welcome.contents.matchAll(/command:\s*([A-Za-z0-9_.-]+)/g)) {
+      const command = match[1]
+      assert(command && cmds.has(command), `欢迎页引用未声明命令: ${command ?? ''}`)
+    }
   }
 
   // 菜单 when 中的 `view == xxx` 必须指向真实视图（防拼写错误 / 改名漏同步）

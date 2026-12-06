@@ -36,6 +36,8 @@ export interface QuickCommandItem {
   name: string
   /** 命令文本，原样存取（仅 trim 首尾空白） */
   command: string
+  /** 用途说明（可选，trim 后 ≤ 200 字符；展示面 L1/L2 消费） */
+  description?: string
   /** 所属分组 id；null = 未分组 */
   groupId: string | null
   /** ISO 时间 */
@@ -63,10 +65,32 @@ export const QUICK_COMMANDS_FILE_NAME = STORAGE.quickCommandsFileName
 /** 无工作区时 globalState 的存储键（同上）。 */
 export const QUICK_COMMANDS_MEMENTO_KEY = STORAGE.quickCommandsMementoKey
 
-/** 默认别名：trim 后首个空白分段，截 20 字符。 */
+/** 说明字段上限（超长截断而非拒绝，避免手改 JSON 后整条丢失）。 */
+export const MAX_DESCRIPTION_LENGTH = 200
+
+/**
+ * 智能默认别名（18 方案 §5.1.1）：单条命令第二词为纯字母时取前两词
+ * （`git pull` → `git pull`），否则取首词（`ls -la` → `ls`）；序列跳过开头的
+ * `cd` 行并缀「·N条」。始终截 20 字符，保持纯函数与旧调用签名。
+ */
 export function defaultAlias(command: string): string {
-  const firstWord = command.trim().split(/\s+/)[0] ?? ''
-  return firstWord.slice(0, 20)
+  const lines = splitCommandSequence(command)
+  const effective = lines.find((line) => !/^cd\s+/i.test(line)) ?? lines[0] ?? ''
+  const parts = effective.trim().split(/\s+/)
+  const first = parts[0] ?? ''
+  const second = parts[1] ?? ''
+  const alias = /^[A-Za-z]+$/.test(second) ? `${first} ${second}` : first
+  const suffix = lines.length > 1 ? ` ·${lines.length}条` : ''
+  return `${alias}${suffix}`.slice(0, 20)
+}
+
+/** 说明字段归一化：非字符串 / 空白 → undefined；字符串 trim + 截长。 */
+export function normalizeDescription(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined
+  }
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed.slice(0, MAX_DESCRIPTION_LENGTH) : undefined
 }
 
 /** 归一化守卫：信封形态校验 + 逐条校验 + 悬空分组回落 + 重名去首 + 双上限裁剪。 */
@@ -176,6 +200,7 @@ function normalizeCommandList(
           ? record.name.trim()
           : defaultAlias(command),
       command,
+      description: normalizeDescription(record.description),
       groupId,
       addedAt: typeof record.addedAt === 'string' ? record.addedAt : new Date().toISOString(),
       lastUsedAt: typeof record.lastUsedAt === 'string' ? record.lastUsedAt : undefined,
@@ -395,11 +420,23 @@ export class QuickCommandsService implements vscode.Disposable {
   private commands: QuickCommandItem[] = []
   /** 首次 load 失败的原因（树视图以 info 节点呈现；成功后清空）。 */
   loadError: string | undefined
+  /** 首轮加载是否落定（未落定前树显示加载占位，避免欢迎页闪现）。 */
+  private loaded = false
   /** 专用复用终端（exitStatus 非 undefined = 已被用户关闭，执行前重建）。 */
   private terminal: vscode.Terminal | undefined
+  /** 数据文件监听（手改 JSON 后去抖重读；自身写入靠写前重读吸收）。 */
+  private readonly watcher: vscode.FileSystemWatcher
+  private reloadTimer: ReturnType<typeof setTimeout> | undefined
 
   private readonly _onDidChange = new vscode.EventEmitter<void>()
   readonly onDidChange = this._onDidChange.event
+  private readonly _onDidAddCommand = new vscode.EventEmitter<QuickCommandItem>()
+  /** 新增成功事件（命令壳据此在树中定位刚创建的条目）。 */
+  readonly onDidAddCommand = this._onDidAddCommand.event
+  /** 首轮加载是否落定（provider 消费）。 */
+  get isLoaded(): boolean {
+    return this.loaded
+  }
 
   /**
    * 数据完整性契约（17 方案阶段 1，P1-1）：所有写操作经串行队列
@@ -416,6 +453,7 @@ export class QuickCommandsService implements vscode.Disposable {
       this.groups = data.groups
       this.commands = data.commands
       this.loadError = undefined
+      this.loaded = true
     }
   )
   /** 初始加载缓存（幂等；写路径经 mutations.ensureLoaded 复用同一 promise）。 */
@@ -430,8 +468,39 @@ export class QuickCommandsService implements vscode.Disposable {
       getReuseTerminal?: () => boolean
       /** 命令序列逐条发送间隔（毫秒，可注入；默认 SEQUENCE_INTERVAL_MS）。 */
       getSequenceIntervalMs?: () => number
+      /** 文件变更去抖间隔（毫秒，可注入；默认 200）。 */
+      getReloadDebounceMs?: () => number
     } = {}
-  ) {}
+  ) {
+    // 数据文件可能被外部手改（「打开数据文件」入口鼓励这么做）——监听后重读内存，
+    // 让树与 QuickPick 在 1s 内跟上；Windows glob 统一正斜杠。
+    this.watcher = vscode.workspace.createFileSystemWatcher(
+      this.store.dataFileUri().fsPath.replace(/\\/g, '/')
+    )
+    this.watcher.onDidChange(() => this.scheduleReload())
+    this.watcher.onDidCreate(() => this.scheduleReload())
+    this.watcher.onDidDelete(() => this.scheduleReload())
+  }
+
+  /** 文件变更去抖重读（自身写入触发的事件由签名比对吸收，不会重复渲染）。 */
+  private scheduleReload(): void {
+    if (this.reloadTimer) {
+      clearTimeout(this.reloadTimer)
+    }
+    this.reloadTimer = setTimeout(() => {
+      this.reloadTimer = undefined
+      void this.reload()
+    }, this.options.getReloadDebounceMs?.() ?? 200)
+  }
+
+  /** 重新从存储加载（刷新命令 / 失败重试 / 文件监听共用）。 */
+  async reload(): Promise<void> {
+    // 走同一串行队列：与进行中的写入互斥，避免重读与落盘交错。
+    await this.mutations.run(async () => {
+      await this.doLoad()
+    })
+    this._onDidChange.fire()
+  }
 
   /** 加载持久化数据（激活时调用；失败保留空列表并记录原因；完成后触发变更事件）。 */
   async load(): Promise<void> {
@@ -454,6 +523,8 @@ export class QuickCommandsService implements vscode.Disposable {
       this.groups = []
       this.commands = []
       this.loadError = reasonOf(err)
+    } finally {
+      this.loaded = true
     }
   }
 
@@ -500,6 +571,7 @@ export class QuickCommandsService implements vscode.Disposable {
   addCommand(input: {
     command: string
     name?: string
+    description?: string
     groupId?: string | null
   }): Promise<AddCommandStatus> {
     return this.mutations.run(async () => {
@@ -520,17 +592,75 @@ export class QuickCommandsService implements vscode.Disposable {
         name:
           input.name && input.name.trim().length > 0 ? input.name.trim() : defaultAlias(command),
         command,
+        description: normalizeDescription(input.description),
         groupId,
         addedAt: new Date().toISOString(),
       }
-      const insertAt = this.commands.findIndex((entry) => entry.groupId === groupId)
-      if (insertAt >= 0) {
-        this.commands.splice(insertAt, 0, item)
-      } else {
-        this.commands.push(item)
+      this.insertAtGroupTop(item, groupId)
+      await this.persist()
+      this._onDidAddCommand.fire(item)
+      return { status: 'added', item }
+    })
+  }
+
+  /** 新条目插在所属分组顶部（新增与撤销删除共用）。 */
+  private insertAtGroupTop(item: QuickCommandItem, groupId: string | null): void {
+    const insertAt = this.commands.findIndex((entry) => entry.groupId === groupId)
+    if (insertAt >= 0) {
+      this.commands.splice(insertAt, 0, item)
+    } else {
+      this.commands.push(item)
+    }
+  }
+
+  /**
+   * 编辑合一：一次性更新名称 / 说明 / 分组（命令文本仍走 updateCommandText，
+   * 保持去重与空值语义）。任一字段非法即整笔拒绝，不落盘。
+   */
+  updateCommandMeta(
+    id: string,
+    fields: { name?: string; description?: string; groupId?: string | null }
+  ): Promise<boolean> {
+    return this.mutations.run(async () => {
+      const item = this.get(id)
+      if (
+        !item ||
+        (fields.groupId !== undefined && fields.groupId !== null && !this.getGroup(fields.groupId))
+      ) {
+        return false
+      }
+      const name = fields.name === undefined ? undefined : fields.name.trim()
+      if (name !== undefined && name.length === 0) {
+        return false
+      }
+      if (name !== undefined) {
+        item.name = name
+      }
+      if (fields.description !== undefined) {
+        item.description = normalizeDescription(fields.description)
+      }
+      if (fields.groupId !== undefined) {
+        item.groupId = fields.groupId
       }
       await this.persist()
-      return { status: 'added', item }
+      return true
+    })
+  }
+
+  /** 撤销删除：按原 id / 字段还原，分组已删则回落未分组。 */
+  restoreCommand(item: QuickCommandItem): Promise<boolean> {
+    return this.mutations.run(async () => {
+      if (this.get(item.id) || this.commands.length >= MAX_QUICK_COMMANDS) {
+        return false
+      }
+      const restored: QuickCommandItem = { ...item }
+      if (restored.groupId !== null && !this.getGroup(restored.groupId)) {
+        restored.groupId = null
+      }
+      this.insertAtGroupTop(restored, restored.groupId)
+      await this.persist()
+      this._onDidAddCommand.fire(restored)
+      return true
     })
   }
 
@@ -711,7 +841,12 @@ export class QuickCommandsService implements vscode.Disposable {
   }
 
   dispose(): void {
+    if (this.reloadTimer) {
+      clearTimeout(this.reloadTimer)
+    }
+    this.watcher.dispose()
     this._onDidChange.dispose()
+    this._onDidAddCommand.dispose()
   }
 
   private async persist(): Promise<void> {

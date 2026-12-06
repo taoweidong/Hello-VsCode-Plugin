@@ -5,6 +5,7 @@ import type { DraftBoxService } from '../features/drafts/draftBoxService'
 import type { FavoritesService } from '../features/favorites/favoritesService'
 import type { InitService } from '../features/init/initService'
 import type { QuickCommandsService } from '../features/quickCommands/quickCommandsService'
+import type { WizardPickFactory } from '../features/quickCommands/quickCommandWizard'
 import type { TaskExplorerController } from '../features/taskExplorer/taskExplorerController'
 import type { TaskRunner } from '../tasks/taskRunner'
 import { registerCopyCommands } from './copyCommands'
@@ -38,6 +39,10 @@ export interface CommandDeps {
   favorites: FavoritesService
   /** 快捷命令（v3.5：终端命令收藏 + 别名 + 分组 + 单击执行，16 方案） */
   quickCommands: QuickCommandsService
+  /** 新增 / 恢复后在树中定位（v5.3.0，18 方案） */
+  revealQuickCommand?: (id: string) => void
+  /** 向导 QuickPick 工厂（测试注入；生产用原生 API） */
+  createQuickPick?: WizardPickFactory
 }
 
 /**
@@ -73,5 +78,9 @@ export function registerCommands(context: vscode.ExtensionContext, deps: Command
   registerCopyCommands(register) // v2.2：拷贝示例（无宿主依赖，剪贴板即全部）
   registerTaskExplorerCommands(register, { controller: deps.taskExplorer }) // v2.3：任务管理器
   registerFavoritesCommands(register, { favorites: deps.favorites }) // v3.4：收藏夹
-  registerQuickCommandsCommands(register, { quickCommands: deps.quickCommands }) // v3.5：快捷命令
+  registerQuickCommandsCommands(register, {
+    quickCommands: deps.quickCommands,
+    revealCommand: deps.revealQuickCommand,
+    createQuickPick: deps.createQuickPick,
+  }) // v3.5 / v5.3.0：快捷命令
 }

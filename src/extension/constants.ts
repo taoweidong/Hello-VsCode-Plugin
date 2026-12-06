@@ -175,6 +175,8 @@ export const COMMAND = {
    * 手动备份不用记路径）
    */
   openQuickCommandsDataFile: 'extStarter.openQuickCommandsDataFile',
+  /** 刷新快捷命令（v5.3.0：手改数据文件后同步 / 加载失败重试） */
+  refreshQuickCommands: 'extStarter.refreshQuickCommands',
 } as const
 
 /**
