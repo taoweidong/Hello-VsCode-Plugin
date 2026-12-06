@@ -6,6 +6,7 @@ import type { FavoritesService } from '../features/favorites/favoritesService'
 import type { InitService } from '../features/init/initService'
 import type { QuickCommandsService } from '../features/quickCommands/quickCommandsService'
 import type { WizardPickFactory } from '../features/quickCommands/quickCommandWizard'
+import type { TerminalCommandHistory } from '../features/quickCommands/terminalCommandHistory'
 import type { TaskExplorerController } from '../features/taskExplorer/taskExplorerController'
 import type { TaskRunner } from '../tasks/taskRunner'
 import { registerCopyCommands } from './copyCommands'
@@ -43,6 +44,8 @@ export interface CommandDeps {
   revealQuickCommand?: (id: string) => void
   /** 向导 QuickPick 工厂（测试注入；生产用原生 API） */
   createQuickPick?: WizardPickFactory
+  /** 终端最近命令历史（19 方案：收藏入口在无选区时取最近执行）。 */
+  terminalCommandHistory?: TerminalCommandHistory
 }
 
 /**
@@ -82,5 +85,6 @@ export function registerCommands(context: vscode.ExtensionContext, deps: Command
     quickCommands: deps.quickCommands,
     revealCommand: deps.revealQuickCommand,
     createQuickPick: deps.createQuickPick,
-  }) // v3.5 / v5.3.0：快捷命令
+    terminalCommandHistory: deps.terminalCommandHistory,
+  }) // v3.5 / v5.3.0 / v5.3.1：快捷命令
 }

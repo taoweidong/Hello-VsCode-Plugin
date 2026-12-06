@@ -8,7 +8,8 @@ import {
 } from '../../../extension/features/quickCommands/quickCommandsService'
 import { registerQuickCommandsCommands } from '../../../extension/commands/quickCommandsCommands'
 import type { CommandRegistrar } from '../../../extension/commands/shared'
-import { __resetStubs, __stubs } from '../stubs/vscode'
+import { TerminalCommandHistory } from '../../../extension/features/quickCommands/terminalCommandHistory'
+import { __fireShellExecution, __resetStubs, __stubs, Terminal } from '../stubs/vscode'
 import { fakeWizardPickFactory, type FakeWizardPick } from './wizardTestUtils'
 
 /**
@@ -51,7 +52,10 @@ interface Host {
   revealed: string[]
 }
 
-function makeHost(data: { groups?: GroupSeed[]; commands?: ItemSeed[] } = {}): Host {
+function makeHost(
+  data: { groups?: GroupSeed[]; commands?: ItemSeed[] } = {},
+  terminalCommandHistory?: TerminalCommandHistory
+): Host {
   const store = new FakeStore()
   store.data = {
     groups: (data.groups ?? []).map((group) => ({
@@ -77,6 +81,7 @@ function makeHost(data: { groups?: GroupSeed[]; commands?: ItemSeed[] } = {}): H
     quickCommands: service,
     createQuickPick: wizard.factory,
     revealCommand: (id) => revealed.push(id),
+    terminalCommandHistory,
   })
   return {
     service,
@@ -238,7 +243,7 @@ describe('快捷命令命令壳（v3.5）', () => {
 
       await run('extStarter.captureTerminalSelection')
 
-      expect(picks[0]!.placeholder).toContain('终端选区')
+      expect(picks[0]!.placeholder).toContain('终端命令')
       expect(picks[0]!.placeholder).toContain('剪贴板')
       expect(
         recordedOf('showInformationMessage').some((entry) =>
@@ -1174,5 +1179,69 @@ describe('快捷命令命令壳：18 方案新增分支', () => {
         message: expect.stringContaining('EIO'),
       })
     )
+  })
+
+  describe('captureTerminalSelection（19 方案：最近命令三级降级）', () => {
+    it('无选区 → 从 Shell Integration 最近命令预填向导首步', async () => {
+      const terminal = new Terminal('bash')
+      __stubs.activeTerminal = terminal
+      const history = new TerminalCommandHistory()
+      try {
+        __fireShellExecution(terminal, 'git status')
+        const host = makeHost({}, history)
+        await host.service.load()
+        stubCopySelection(() => {}) // 无选区
+        __stubs.dialogQueue.push('status', groupPick(null))
+        await host.run('extStarter.captureTerminalSelection')
+        expect(host.service.listCommands()[0]!.command).toBe('git status')
+      } finally {
+        history.dispose()
+      }
+    })
+
+    it('显式选区优先；无记录提示先执行；订阅失败提示 Shell 集成不可用', async () => {
+      const terminal = new Terminal('bash')
+      __stubs.activeTerminal = terminal
+      const withSelection = new TerminalCommandHistory()
+      try {
+        __fireShellExecution(terminal, 'git status')
+        const host = makeHost({}, withSelection)
+        await host.service.load()
+        stubCopySelection(() => {
+          __stubs.clipboard = '手动选中的命令'
+        })
+        __stubs.dialogQueue.push('alias', groupPick(null))
+        await host.run('extStarter.captureTerminalSelection')
+        expect(host.service.listCommands()[0]!.command).toBe('手动选中的命令')
+      } finally {
+        withSelection.dispose()
+      }
+
+      const empty = new TerminalCommandHistory()
+      try {
+        const host = makeHost({}, empty)
+        await host.service.load()
+        stubCopySelection(() => {})
+        __stubs.dialogQueue.push('ls', 'ls', groupPick(null))
+        await host.run('extStarter.captureTerminalSelection')
+        expect(host.picks[0]!.placeholder).toContain('请先执行或选中')
+      } finally {
+        empty.dispose()
+      }
+
+      const unavailable = new TerminalCommandHistory(() => {
+        throw new Error('no api')
+      })
+      try {
+        const host = makeHost({}, unavailable)
+        await host.service.load()
+        stubCopySelection(() => {})
+        __stubs.dialogQueue.push('ls', 'ls', groupPick(null))
+        await host.run('extStarter.captureTerminalSelection')
+        expect(host.picks[0]!.placeholder).toContain('Shell 集成不可用')
+      } finally {
+        unavailable.dispose()
+      }
+    })
   })
 })

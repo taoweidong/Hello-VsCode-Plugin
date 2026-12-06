@@ -4,6 +4,23 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [5.3.1] - 2026-12-06
+
+### 修复（终端最近命令无法提取）
+
+- **根因**：`extStarter.captureTerminalSelection` 只读取「当前选区」（剪贴板桥接
+  `workbench.action.terminal.copySelection`），并不存在「最近执行命令」的读取路径；
+  用户执行完命令后通常没有选区，因此入口必然落空（19 方案）。
+- **修复**：新增 `features/quickCommands/terminalCommandHistory.ts`，订阅 Shell Integration
+  稳定 API `window.onDidStartTerminalShellExecution`（VS Code ≥ 1.82，本项目 engines ^1.85），
+  按终端对象身份记录最近一条命令（纯内存、上限 16 个终端、随扩展释放）；收藏入口改为
+  **显式选区 → 最近执行命令 → 向导内粘贴**三级降级，Shell 集成不可用时给出明确提示，
+  不再误导用户反复划选。命令 ID、菜单、存储格式与数据契约均不变。
+
+### 验证
+
+- 单测 70 文件 / 904 例全绿；宿主集成 23 例；`npm run gate` 全量十步全绿。
+
 ## [5.3.0] - 2026-12-06
 
 ### 优化（快捷命令体验：四步向导 + 三层展示 + 可行动空态）

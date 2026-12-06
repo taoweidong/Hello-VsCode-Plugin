@@ -10,6 +10,7 @@ import {
   type QuickCommandsService,
 } from '../features/quickCommands/quickCommandsService'
 import { readTerminalSelectionViaClipboard } from '../features/quickCommands/terminalSelection'
+import type { TerminalCommandHistory } from '../features/quickCommands/terminalCommandHistory'
 import {
   runQuickCommandWizard,
   type QuickCommandWizardInput,
@@ -36,6 +37,8 @@ export interface QuickCommandsCommandDeps {
   revealCommand?: (id: string) => void
   /** 测试注入的 QuickPick 工厂；缺省使用原生 createQuickPick。 */
   createQuickPick?: WizardPickFactory
+  /** 终端最近执行命令历史（19 方案：无选区时的兜底来源；缺省退化为原选区/粘贴路径）。 */
+  terminalCommandHistory?: TerminalCommandHistory
 }
 
 const nativePickFactory: WizardPickFactory = () =>
@@ -259,14 +262,19 @@ export function registerQuickCommandsCommands(
   })
 
   register(COMMAND.captureTerminalSelection, async () => {
-    // 降级链（16 方案 §4.2）：读不到选区不弹第二个浮层，直接在向导首步引导输入 / 粘贴。
-    const commandText = vscode.window.activeTerminal
-      ? await readTerminalSelectionViaClipboard()
-      : undefined
-    await commitWizard(deps, {
-      command: commandText,
-      notice: commandText ? undefined : '未读到终端选区：请键入命令，或点「从剪贴板读取」按钮',
-    })
+    // 三级降级（19 方案）：显式选区 → Shell Integration 最近命令 → 向导内粘贴。
+    // 不弹第二个浮层；读不到时只在向导首步提示，用户仍可直接键入或点剪贴板按钮。
+    const terminal = vscode.window.activeTerminal
+    const selected = terminal ? await readTerminalSelectionViaClipboard() : undefined
+    const recent =
+      selected === undefined ? deps.terminalCommandHistory?.recentCommandOf(terminal) : undefined
+    const commandText = selected ?? recent
+    const notice = commandText
+      ? undefined
+      : deps.terminalCommandHistory?.available === false
+        ? '未读到终端命令：Shell 集成不可用，请键入命令或点「从剪贴板读取」按钮'
+        : '未读到终端命令：请先执行或选中一条命令，也可键入或点「从剪贴板读取」按钮'
+    await commitWizard(deps, { command: commandText, notice })
   })
 
   register(COMMAND.quickRunCommands, async () => {

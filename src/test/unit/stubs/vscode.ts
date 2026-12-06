@@ -407,6 +407,7 @@ export function __resetStubs(options?: { keepWorkspaceFolders?: boolean }): void
   taskStartEmitter = new EventEmitter<FakeTaskEvent>()
   taskEndEmitter = new EventEmitter<FakeTaskEvent>()
   taskProcessEndEmitter = new EventEmitter<FakeTaskProcessEndEvent>()
+  shellExecutionEmitter = new EventEmitter<FakeShellExecutionEvent>()
 }
 
 /** 写入配置（等价于用户设置）。 */
@@ -435,6 +436,19 @@ export class Terminal {
   dispose(): void {
     __record('terminalDispose', this.name)
   }
+}
+
+/** Shell Integration 开始执行命令事件的最小形状（19 方案：最近命令历史）。 */
+export interface FakeShellExecutionEvent {
+  terminal: Terminal
+  execution: { commandLine: { value: string; isTrusted?: boolean }; cwd?: unknown }
+}
+
+let shellExecutionEmitter = new EventEmitter<FakeShellExecutionEvent>()
+
+/** 测试入口：模拟终端里执行了一条命令（Shell Integration 已启用）。 */
+export function __fireShellExecution(terminal: Terminal, command: string): void {
+  shellExecutionEmitter.fire({ terminal, execution: { commandLine: { value: command } } })
 }
 
 function nextDialogAnswer(): unknown {
@@ -478,6 +492,10 @@ export const window = {
   get activeTerminal(): Terminal | undefined {
     return __stubs.activeTerminal
   },
+  /** Shell Integration 命令开始事件（19 方案；测试经 __fireShellExecution 驱动）。 */
+  onDidStartTerminalShellExecution: (
+    listener: (event: FakeShellExecutionEvent) => unknown
+  ): Disposable => shellExecutionEmitter.event(listener),
   /** 活动编辑器（测试经 __stubs.activeTextEditor 注入；真实形态见 ActiveTextEditorStub）。 */
   get activeTextEditor(): ActiveTextEditorStub | undefined {
     return __stubs.activeTextEditor

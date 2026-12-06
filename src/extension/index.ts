@@ -20,6 +20,7 @@ import {
   QuickCommandsService,
 } from './features/quickCommands/quickCommandsService'
 import { QuickCommandsTreeProvider } from './features/quickCommands/quickCommandsTreeProvider'
+import { TerminalCommandHistory } from './features/quickCommands/terminalCommandHistory'
 import { InitService } from './features/init/initService'
 import { InitTreeProvider } from './features/init/initTreeProvider'
 import { createInitSteps } from './features/init/initSteps'
@@ -199,6 +200,10 @@ export function activate(context: vscode.ExtensionContext): void {
     VIEW.quickCommandsViewId,
     quickCommandsProvider
   )
+  // 19 方案（v5.3.1）：Shell Integration 最近命令历史——「收藏终端命令」在无选区时
+  // 据此预填向导首步；订阅失败只标记不可用，不影响激活。
+  const terminalCommandHistory = new TerminalCommandHistory()
+  context.subscriptions.push(terminalCommandHistory)
 
   // ---------- Webview 页面装配（M4）：面板上下文 + 序列化器（窗口重载恢复） ----------
   WebviewController.registerSerializer(
@@ -228,6 +233,7 @@ export function activate(context: vscode.ExtensionContext): void {
     taskExplorer,
     favorites,
     quickCommands,
+    terminalCommandHistory,
     revealQuickCommand: (id) => {
       const node = quickCommandsProvider.nodeForCommand(id)
       if (node) {
