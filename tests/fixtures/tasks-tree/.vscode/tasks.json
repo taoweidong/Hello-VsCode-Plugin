@@ -1,0 +1,4032 @@
+{
+  // 任务树形分组夹具——由上级目录的 generate.mjs 生成，勿手改。
+  // 重新生成：node tests/fixtures/tasks-tree/generate.mjs [--extra 追加条数]
+  // 共 256 条。label 用「-」分段：任务管理器树按虚拟文件夹展示（默认最多 5 层，超出的段并入叶子）；
+  // 与文件夹同名的任务是聚合任务（dependsOn），会并入该文件夹。
+  // 形态：shell / process / npm / 复合任务 / 后台任务 / 输入变量 / 内联问题匹配器。
+  // 自定义问题匹配器只能内联：VS Code schema 的 problemMatcher 枚举只认内置 $ 名称（运行时才认 tasks.json 声明）。
+  // 全部命令只打印「[simulated] …」，单击即运行也没有副作用；npm 型任务引用的脚本见上级目录 package.json。
+  // 在树里查看：把 tests/fixtures/tasks-tree 文件夹加入工作区，或单独打开它。
+  "version": "2.0.0",
+  "options": {
+    "env": {
+      "FIXTURE_ORIGIN": "tasks-tree"
+    }
+  },
+  "windows": {
+    "options": {
+      "env": {
+        "FIXTURE_SHELL": "powershell"
+      }
+    }
+  },
+  "linux": {
+    "options": {
+      "env": {
+        "FIXTURE_SHELL": "bash"
+      }
+    }
+  },
+  "osx": {
+    "options": {
+      "env": {
+        "FIXTURE_SHELL": "zsh"
+      }
+    }
+  },
+  "inputs": [
+    {
+      "id": "targetEnv",
+      "type": "pickString",
+      "description": "目标环境（夹具演示：只影响打印内容）",
+      "options": ["dev", "staging", "prod"],
+      "default": "dev"
+    },
+    {
+      "id": "deployRegion",
+      "type": "pickString",
+      "description": "部署地域",
+      "options": ["cn-east", "cn-north", "us-west", "eu-west"],
+      "default": "cn-east"
+    },
+    {
+      "id": "versionTag",
+      "type": "promptString",
+      "description": "版本号",
+      "default": "1.0.0"
+    },
+    {
+      "id": "confirmAction",
+      "type": "pickString",
+      "description": "确认执行？（夹具命令只打印，没有副作用）",
+      "options": ["no", "yes"],
+      "default": "no"
+    }
+  ],
+  "tasks": [
+    // ===== 平铺任务（label 不带分隔符，直接挂在 tasks.json 下） =====
+    {
+      "label": "hello",
+      "type": "shell",
+      "command": "echo \"[simulated] hello\"",
+      "windows": {
+        "options": {
+          "shell": {
+            "executable": "powershell.exe",
+            "args": ["-NoProfile", "-Command"]
+          }
+        }
+      },
+      "linux": {
+        "options": {
+          "shell": {
+            "executable": "bash",
+            "args": ["-c"]
+          }
+        }
+      },
+      "osx": {
+        "options": {
+          "shell": {
+            "executable": "zsh",
+            "args": ["-c"]
+          }
+        }
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：按操作系统选择 shell（PowerShell / bash / zsh）"
+    },
+    {
+      "label": "status",
+      "type": "process",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] status\")"],
+      "windows": {
+        "command": "node.exe"
+      },
+      "linux": {
+        "command": "node"
+      },
+      "osx": {
+        "command": "node"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "process：windows / linux / osx 分别指定可执行文件"
+    },
+    {
+      "label": "doctor",
+      "type": "shell",
+      "command": "echo",
+      "args": ["[simulated] doctor", "origin=${env:FIXTURE_ORIGIN|unset}"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：环境变量读取 + 默认值：${env:FIXTURE_ORIGIN|unset}（值来自文件顶部 options.env）"
+    },
+    {
+      "label": "cleanup",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        "[simulated] cleanup",
+        "workspaceFolder=${workspaceFolder}",
+        "cwd=${cwd}",
+        "pathSeparator=${pathSeparator}",
+        "userHome=${userHome}"
+      ],
+      "problemMatcher": [],
+      "detail": "shell：变量：workspaceFolder / cwd / pathSeparator / userHome"
+    },
+
+    // ===== build 域 =====
+    {
+      "label": "build",
+      "dependsOn": [
+        "build-web",
+        "build-node",
+        "build-native",
+        "build-docker",
+        "build-mobile",
+        "build-vscode"
+      ],
+      "dependsOrder": "sequence",
+      "group": "build",
+      "detail": "域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "build-web",
+      "dependsOn": [
+        "build-web-clean",
+        "build-web-bundle",
+        "build-web-minify",
+        "build-web-client",
+        "build-web-server",
+        "build-web-shared",
+        "build-web-assets"
+      ],
+      "dependsOrder": "sequence",
+      "group": "build",
+      "detail": "区域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "build-web-clean",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        {
+          "value": "[simulated] build-web-clean",
+          "quoting": "strong"
+        },
+        {
+          "value": "second arg with spaces",
+          "quoting": "weak"
+        }
+      ],
+      "group": "build",
+      "problemMatcher": [],
+      "detail": "shell：args 指定引号策略（strong / weak）"
+    },
+    {
+      "label": "build-web-bundle",
+      "type": "shell",
+      "command": "echo \"[simulated] build-web-bundle\"",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": ["$eslint-compact"],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：问题匹配器 $eslint-compact"
+    },
+    {
+      "label": "build-web-minify",
+      "type": "shell",
+      "command": ["echo", "[simulated] build-web-minify"],
+      "group": "build",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：command 写成数组（引擎按空格拼接）"
+    },
+    {
+      "label": "build-web-client",
+      "dependsOn": [
+        "build-web-client-dev",
+        "build-web-client-ssr",
+        "build-web-client-i18n",
+        "build-web-client-analyze",
+        "build-web-client-prod"
+      ],
+      "dependsOrder": "sequence",
+      "group": "build",
+      "detail": "区域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "build-web-client-dev",
+      "type": "shell",
+      "command": "echo",
+      "args": ["WARN src/app.ts:20: build-web-client-dev simulated warning"],
+      "group": "build",
+      "problemMatcher": {
+        "owner": "sim-inline",
+        "severity": "warning",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^WARN\\s+(.*):\\d+:\\s+(.*)$",
+          "file": 1,
+          "message": 2
+        }
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：内联问题匹配器对象（不具名，仅匹配本次任务输出）"
+    },
+    {
+      "label": "build-web-client-ssr",
+      "type": "process",
+      "command": "node",
+      "args": ["--version"],
+      "group": {
+        "kind": "build"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "process：独立进程（不经 shell），打印 Node 版本"
+    },
+    {
+      "label": "build-web-client-i18n",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('src/app.ts:12:5: warning TS1234: build-web-client-i18n simulated warning')"
+      ],
+      "group": "build",
+      "problemMatcher": {
+        "owner": "sim-styled",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^(.+):(\\d+):(\\d+):\\s+(warning|error)\\s+(\\w+):\\s+(.+)$",
+          "file": 1,
+          "location": 2,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      },
+      "detail": "shell：内联问题匹配器（路径:行:级别:编码；命名自定义匹配器受 schema 枚举限制，只能内联）"
+    },
+    {
+      "label": "build-web-client-analyze",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        {
+          "value": "[simulated] build-web-client-analyze",
+          "quoting": "strong"
+        },
+        {
+          "value": "second arg with spaces",
+          "quoting": "weak"
+        }
+      ],
+      "group": {
+        "kind": "build"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：args 指定引号策略（strong / weak）"
+    },
+    {
+      "label": "build-web-client-prod",
+      "dependsOn": ["build-web-client-prod-cdn", "build-web-client-prod-gzip"],
+      "dependsOrder": "sequence",
+      "group": "build",
+      "detail": "区域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "build-web-client-prod-cdn",
+      "type": "shell",
+      "command": "echo \"[simulated] build-web-client-prod-cdn\"",
+      "group": "build",
+      "problemMatcher": [],
+      "detail": "shell：单行命令"
+    },
+    {
+      "label": "build-web-client-prod-gzip",
+      "type": "process",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] build-web-client-prod-gzip\")"],
+      "windows": {
+        "command": "node.exe"
+      },
+      "linux": {
+        "command": "node"
+      },
+      "osx": {
+        "command": "node"
+      },
+      "group": {
+        "kind": "build"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "process：windows / linux / osx 分别指定可执行文件"
+    },
+    {
+      "label": "build-web-server",
+      "dependsOn": ["build-web-server-dev", "build-web-server-mock", "build-web-server-canary"],
+      "dependsOrder": "sequence",
+      "group": "build",
+      "detail": "区域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "build-web-server-dev",
+      "type": "shell",
+      "command": "echo \"[simulated] build-web-server-dev\"",
+      "group": "build",
+      "problemMatcher": ["$eslint-compact"],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：问题匹配器 $eslint-compact"
+    },
+    {
+      "label": "build-web-server-mock",
+      "type": "shell",
+      "command": ["echo", "[simulated] build-web-server-mock"],
+      "group": {
+        "kind": "build"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：command 写成数组（引擎按空格拼接）"
+    },
+    {
+      "label": "build-web-server-canary",
+      "type": "shell",
+      "command": "echo \"[simulated] build-web-server-canary\"",
+      "group": "build",
+      "problemMatcher": "$tsc",
+      "detail": "shell：问题匹配器 $tsc"
+    },
+    {
+      "label": "build-web-shared",
+      "dependsOn": ["build-web-shared-types", "build-web-shared-ui", "build-web-shared-utils"],
+      "dependsOrder": "sequence",
+      "group": "build",
+      "detail": "区域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "build-web-shared-types",
+      "type": "shell",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] build-web-shared-types\")"],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "NODE_ENV": "production",
+          "CI": "true"
+        }
+      },
+      "group": {
+        "kind": "build"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：command + args 数组 + cwd / env 选项"
+    },
+    {
+      "label": "build-web-shared-ui",
+      "type": "shell",
+      "command": "echo \"[simulated] build-web-shared-ui\"",
+      "windows": {
+        "options": {
+          "shell": {
+            "executable": "powershell.exe",
+            "args": ["-NoProfile", "-Command"]
+          }
+        }
+      },
+      "linux": {
+        "options": {
+          "shell": {
+            "executable": "bash",
+            "args": ["-c"]
+          }
+        }
+      },
+      "osx": {
+        "options": {
+          "shell": {
+            "executable": "zsh",
+            "args": ["-c"]
+          }
+        }
+      },
+      "group": "build",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：按操作系统选择 shell（PowerShell / bash / zsh）"
+    },
+    {
+      "label": "build-web-shared-utils",
+      "type": "shell",
+      "command": "echo \"[simulated] build-web-shared-utils\"",
+      "group": {
+        "kind": "build"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：单行命令"
+    },
+    {
+      "label": "build-web-assets",
+      "dependsOn": [
+        "build-web-assets-icons",
+        "build-web-assets-images",
+        "build-web-assets-fonts",
+        "build-web-assets-sprites"
+      ],
+      "dependsOrder": "sequence",
+      "group": "build",
+      "detail": "区域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "build-web-assets-icons",
+      "type": "process",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] build-web-assets-icons\")"],
+      "windows": {
+        "command": "node.exe"
+      },
+      "linux": {
+        "command": "node"
+      },
+      "osx": {
+        "command": "node"
+      },
+      "group": "build",
+      "problemMatcher": [],
+      "detail": "process：windows / linux / osx 分别指定可执行文件"
+    },
+    {
+      "label": "build-web-assets-images",
+      "type": "shell",
+      "command": "echo",
+      "args": ["WARN src/app.ts:20: build-web-assets-images simulated warning"],
+      "group": {
+        "kind": "build"
+      },
+      "problemMatcher": {
+        "owner": "sim-inline",
+        "severity": "warning",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^WARN\\s+(.*):\\d+:\\s+(.*)$",
+          "file": 1,
+          "message": 2
+        }
+      },
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：内联问题匹配器对象（不具名，仅匹配本次任务输出）"
+    },
+    {
+      "label": "build-web-assets-fonts",
+      "type": "process",
+      "command": "node",
+      "args": ["--version"],
+      "group": "build",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "process：独立进程（不经 shell），打印 Node 版本"
+    },
+    {
+      "label": "build-web-assets-sprites",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('src/app.ts:12:5: warning TS1234: build-web-assets-sprites simulated warning')"
+      ],
+      "group": {
+        "kind": "build"
+      },
+      "problemMatcher": {
+        "owner": "sim-styled",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^(.+):(\\d+):(\\d+):\\s+(warning|error)\\s+(\\w+):\\s+(.+)$",
+          "file": 1,
+          "location": 2,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      },
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：内联问题匹配器（路径:行:级别:编码；命名自定义匹配器受 schema 枚举限制，只能内联）"
+    },
+    {
+      "label": "build-node",
+      "dependsOn": [
+        "build-node-clean",
+        "build-node-compile",
+        "build-node-bundle",
+        "build-node-prune"
+      ],
+      "dependsOrder": "sequence",
+      "group": "build",
+      "detail": "区域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "build-node-clean",
+      "type": "shell",
+      "command": "echo \"[simulated] build-node-clean\"",
+      "group": {
+        "kind": "build"
+      },
+      "problemMatcher": "$tsc",
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：问题匹配器 $tsc"
+    },
+    {
+      "label": "build-node-compile",
+      "type": "shell",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] build-node-compile\")"],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "NODE_ENV": "production",
+          "CI": "true"
+        }
+      },
+      "group": "build",
+      "problemMatcher": [],
+      "detail": "shell：command + args 数组 + cwd / env 选项"
+    },
+    {
+      "label": "build-node-bundle",
+      "type": "shell",
+      "command": "echo \"[simulated] build-node-bundle\"",
+      "windows": {
+        "options": {
+          "shell": {
+            "executable": "powershell.exe",
+            "args": ["-NoProfile", "-Command"]
+          }
+        }
+      },
+      "linux": {
+        "options": {
+          "shell": {
+            "executable": "bash",
+            "args": ["-c"]
+          }
+        }
+      },
+      "osx": {
+        "options": {
+          "shell": {
+            "executable": "zsh",
+            "args": ["-c"]
+          }
+        }
+      },
+      "group": {
+        "kind": "build"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：按操作系统选择 shell（PowerShell / bash / zsh）"
+    },
+    {
+      "label": "build-node-prune",
+      "type": "shell",
+      "command": "echo \"[simulated] build-node-prune\"",
+      "group": "build",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：单行命令"
+    },
+    {
+      "label": "build-native",
+      "dependsOn": ["build-native-sign"],
+      "dependsOrder": "sequence",
+      "group": "build",
+      "detail": "区域聚合（步骤链的最后一步）：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "build-native-clean",
+      "type": "process",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] build-native-clean\")"],
+      "windows": {
+        "command": "node.exe"
+      },
+      "linux": {
+        "command": "node"
+      },
+      "osx": {
+        "command": "node"
+      },
+      "group": {
+        "kind": "build"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "process：windows / linux / osx 分别指定可执行文件"
+    },
+    {
+      "label": "build-native-configure",
+      "type": "shell",
+      "command": "echo",
+      "args": ["WARN src/app.ts:20: build-native-configure simulated warning"],
+      "dependsOn": ["build-native-clean"],
+      "dependsOrder": "sequence",
+      "group": "build",
+      "problemMatcher": {
+        "owner": "sim-inline",
+        "severity": "warning",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^WARN\\s+(.*):\\d+:\\s+(.*)$",
+          "file": 1,
+          "message": 2
+        }
+      },
+      "detail": "shell：内联问题匹配器对象（不具名，仅匹配本次任务输出）"
+    },
+    {
+      "label": "build-native-compile",
+      "type": "process",
+      "command": "node",
+      "args": ["--version"],
+      "dependsOn": ["build-native-configure"],
+      "dependsOrder": "sequence",
+      "group": {
+        "kind": "build"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "process：独立进程（不经 shell），打印 Node 版本"
+    },
+    {
+      "label": "build-native-link",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('src/app.ts:12:5: warning TS1234: build-native-link simulated warning')"
+      ],
+      "dependsOn": ["build-native-compile"],
+      "dependsOrder": "sequence",
+      "group": "build",
+      "problemMatcher": {
+        "owner": "sim-styled",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^(.+):(\\d+):(\\d+):\\s+(warning|error)\\s+(\\w+):\\s+(.+)$",
+          "file": 1,
+          "location": 2,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：内联问题匹配器（路径:行:级别:编码；命名自定义匹配器受 schema 枚举限制，只能内联）"
+    },
+    {
+      "label": "build-native-sign",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        {
+          "value": "[simulated] build-native-sign",
+          "quoting": "strong"
+        },
+        {
+          "value": "second arg with spaces",
+          "quoting": "weak"
+        }
+      ],
+      "dependsOn": ["build-native-link"],
+      "dependsOrder": "sequence",
+      "group": {
+        "kind": "build"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：args 指定引号策略（strong / weak）"
+    },
+    {
+      "label": "build-docker",
+      "dependsOn": [
+        "build-docker-web",
+        "build-docker-api",
+        "build-docker-worker",
+        "build-docker-nginx",
+        "build-docker-cache",
+        "build-docker-nocache",
+        "build-docker-multiarch"
+      ],
+      "dependsOrder": "sequence",
+      "group": "build",
+      "detail": "区域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "build-docker-web",
+      "type": "shell",
+      "command": "echo \"[simulated] build-docker-web\"",
+      "group": "build",
+      "problemMatcher": ["$eslint-compact"],
+      "detail": "shell：问题匹配器 $eslint-compact"
+    },
+    {
+      "label": "build-docker-api",
+      "type": "shell",
+      "command": ["echo", "[simulated] build-docker-api"],
+      "group": {
+        "kind": "build"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：command 写成数组（引擎按空格拼接）"
+    },
+    {
+      "label": "build-docker-worker",
+      "type": "shell",
+      "command": "echo \"[simulated] build-docker-worker\"",
+      "group": "build",
+      "problemMatcher": "$tsc",
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：问题匹配器 $tsc"
+    },
+    {
+      "label": "build-docker-nginx",
+      "type": "shell",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] build-docker-nginx\")"],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "NODE_ENV": "production",
+          "CI": "true"
+        }
+      },
+      "group": {
+        "kind": "build"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：command + args 数组 + cwd / env 选项"
+    },
+    {
+      "label": "build-docker-cache",
+      "type": "shell",
+      "command": "echo \"[simulated] build-docker-cache\"",
+      "windows": {
+        "options": {
+          "shell": {
+            "executable": "powershell.exe",
+            "args": ["-NoProfile", "-Command"]
+          }
+        }
+      },
+      "linux": {
+        "options": {
+          "shell": {
+            "executable": "bash",
+            "args": ["-c"]
+          }
+        }
+      },
+      "osx": {
+        "options": {
+          "shell": {
+            "executable": "zsh",
+            "args": ["-c"]
+          }
+        }
+      },
+      "group": "build",
+      "problemMatcher": [],
+      "detail": "shell：按操作系统选择 shell（PowerShell / bash / zsh）"
+    },
+    {
+      "label": "build-docker-nocache",
+      "type": "shell",
+      "command": "echo \"[simulated] build-docker-nocache\"",
+      "group": {
+        "kind": "build"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：单行命令"
+    },
+    {
+      "label": "build-docker-multiarch",
+      "type": "process",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] build-docker-multiarch\")"],
+      "windows": {
+        "command": "node.exe"
+      },
+      "linux": {
+        "command": "node"
+      },
+      "osx": {
+        "command": "node"
+      },
+      "group": "build",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "process：windows / linux / osx 分别指定可执行文件"
+    },
+    {
+      "label": "build-mobile",
+      "dependsOn": ["build-mobile-android", "build-mobile-ios"],
+      "dependsOrder": "sequence",
+      "group": "build",
+      "detail": "区域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "build-mobile-android",
+      "dependsOn": [
+        "build-mobile-android-debug",
+        "build-mobile-android-release",
+        "build-mobile-android-bundle"
+      ],
+      "dependsOrder": "sequence",
+      "group": "build",
+      "detail": "区域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "build-mobile-android-debug",
+      "type": "shell",
+      "command": "echo",
+      "args": ["WARN src/app.ts:20: build-mobile-android-debug simulated warning"],
+      "group": {
+        "kind": "build"
+      },
+      "problemMatcher": {
+        "owner": "sim-inline",
+        "severity": "warning",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^WARN\\s+(.*):\\d+:\\s+(.*)$",
+          "file": 1,
+          "message": 2
+        }
+      },
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：内联问题匹配器对象（不具名，仅匹配本次任务输出）"
+    },
+    {
+      "label": "build-mobile-android-release",
+      "type": "process",
+      "command": "node",
+      "args": ["--version"],
+      "group": "build",
+      "problemMatcher": [],
+      "detail": "process：独立进程（不经 shell），打印 Node 版本"
+    },
+    {
+      "label": "build-mobile-android-bundle",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('src/app.ts:12:5: warning TS1234: build-mobile-android-bundle simulated warning')"
+      ],
+      "group": {
+        "kind": "build"
+      },
+      "problemMatcher": {
+        "owner": "sim-styled",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^(.+):(\\d+):(\\d+):\\s+(warning|error)\\s+(\\w+):\\s+(.+)$",
+          "file": 1,
+          "location": 2,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      },
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：内联问题匹配器（路径:行:级别:编码；命名自定义匹配器受 schema 枚举限制，只能内联）"
+    },
+    {
+      "label": "build-mobile-ios",
+      "dependsOn": ["build-mobile-ios-sim", "build-mobile-ios-store"],
+      "dependsOrder": "sequence",
+      "group": "build",
+      "detail": "区域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "build-mobile-ios-sim",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        {
+          "value": "[simulated] build-mobile-ios-sim",
+          "quoting": "strong"
+        },
+        {
+          "value": "second arg with spaces",
+          "quoting": "weak"
+        }
+      ],
+      "group": "build",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：args 指定引号策略（strong / weak）"
+    },
+    {
+      "label": "build-mobile-ios-store",
+      "type": "shell",
+      "command": "echo \"[simulated] build-mobile-ios-store\"",
+      "group": {
+        "kind": "build"
+      },
+      "problemMatcher": ["$eslint-compact"],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：问题匹配器 $eslint-compact"
+    },
+    {
+      "label": "build-vscode",
+      "dependsOn": ["build-vscode-extension", "build-vscode-webview", "build-vscode-vsix"],
+      "dependsOrder": "sequence",
+      "group": "build",
+      "detail": "区域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "build-vscode-extension",
+      "type": "shell",
+      "command": ["echo", "[simulated] build-vscode-extension"],
+      "group": "build",
+      "problemMatcher": [],
+      "detail": "shell：command 写成数组（引擎按空格拼接）"
+    },
+    {
+      "label": "build-vscode-webview",
+      "type": "shell",
+      "command": "echo \"[simulated] build-vscode-webview\"",
+      "group": {
+        "kind": "build"
+      },
+      "problemMatcher": "$tsc",
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：问题匹配器 $tsc"
+    },
+    {
+      "label": "build-vscode-vsix",
+      "type": "shell",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] build-vscode-vsix\")"],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "NODE_ENV": "production",
+          "CI": "true"
+        }
+      },
+      "group": "build",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：command + args 数组 + cwd / env 选项"
+    },
+
+    // ===== test 域 =====
+    {
+      "label": "test",
+      "dependsOn": [
+        "test-unit",
+        "test-integration",
+        "test-e2e",
+        "test-perf",
+        "test-contract",
+        "test-coverage",
+        "test-security"
+      ],
+      "dependsOrder": "parallel",
+      "group": "test",
+      "detail": "域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "test-unit",
+      "dependsOn": ["test-unit-web", "test-unit-node", "test-unit-shared"],
+      "dependsOrder": "parallel",
+      "group": "test",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "test-unit-web",
+      "dependsOn": ["test-unit-web-dom", "test-unit-web-ssr", "test-unit-web-hook"],
+      "dependsOrder": "parallel",
+      "group": "test",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "test-unit-web-dom",
+      "type": "shell",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] test-unit-web-dom\")"],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "NODE_ENV": "production",
+          "CI": "true"
+        }
+      },
+      "group": "test",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：command + args 数组 + cwd / env 选项"
+    },
+    {
+      "label": "test-unit-web-ssr",
+      "type": "shell",
+      "command": "echo \"[simulated] test-unit-web-ssr\"",
+      "windows": {
+        "options": {
+          "shell": {
+            "executable": "powershell.exe",
+            "args": ["-NoProfile", "-Command"]
+          }
+        }
+      },
+      "linux": {
+        "options": {
+          "shell": {
+            "executable": "bash",
+            "args": ["-c"]
+          }
+        }
+      },
+      "osx": {
+        "options": {
+          "shell": {
+            "executable": "zsh",
+            "args": ["-c"]
+          }
+        }
+      },
+      "group": {
+        "kind": "test"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：按操作系统选择 shell（PowerShell / bash / zsh）"
+    },
+    {
+      "label": "test-unit-web-hook",
+      "type": "shell",
+      "command": "echo \"[simulated] test-unit-web-hook\"",
+      "group": "test",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：单行命令"
+    },
+    {
+      "label": "test-unit-node",
+      "dependsOn": ["test-unit-node-api", "test-unit-node-db", "test-unit-node-worker"],
+      "dependsOrder": "parallel",
+      "group": "test",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "test-unit-node-api",
+      "type": "process",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] test-unit-node-api\")"],
+      "windows": {
+        "command": "node.exe"
+      },
+      "linux": {
+        "command": "node"
+      },
+      "osx": {
+        "command": "node"
+      },
+      "group": {
+        "kind": "test"
+      },
+      "problemMatcher": [],
+      "detail": "process：windows / linux / osx 分别指定可执行文件"
+    },
+    {
+      "label": "test-unit-node-db",
+      "type": "shell",
+      "command": "echo",
+      "args": ["WARN src/app.ts:20: test-unit-node-db simulated warning"],
+      "group": "test",
+      "problemMatcher": {
+        "owner": "sim-inline",
+        "severity": "warning",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^WARN\\s+(.*):\\d+:\\s+(.*)$",
+          "file": 1,
+          "message": 2
+        }
+      },
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：内联问题匹配器对象（不具名，仅匹配本次任务输出）"
+    },
+    {
+      "label": "test-unit-node-worker",
+      "type": "process",
+      "command": "node",
+      "args": ["--version"],
+      "group": {
+        "kind": "test"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "process：独立进程（不经 shell），打印 Node 版本"
+    },
+    {
+      "label": "test-unit-shared",
+      "dependsOn": ["test-unit-shared-utils"],
+      "dependsOrder": "parallel",
+      "group": "test",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "test-unit-shared-utils",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('src/app.ts:12:5: warning TS1234: test-unit-shared-utils simulated warning')"
+      ],
+      "group": "test",
+      "problemMatcher": {
+        "owner": "sim-styled",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^(.+):(\\d+):(\\d+):\\s+(warning|error)\\s+(\\w+):\\s+(.+)$",
+          "file": 1,
+          "location": 2,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      },
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：内联问题匹配器（路径:行:级别:编码；命名自定义匹配器受 schema 枚举限制，只能内联）"
+    },
+    {
+      "label": "test-integration",
+      "dependsOn": ["test-integration-api", "test-integration-db", "test-integration-queue"],
+      "dependsOrder": "parallel",
+      "group": "test",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "test-integration-api",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        {
+          "value": "[simulated] test-integration-api",
+          "quoting": "strong"
+        },
+        {
+          "value": "second arg with spaces",
+          "quoting": "weak"
+        }
+      ],
+      "group": {
+        "kind": "test"
+      },
+      "problemMatcher": [],
+      "detail": "shell：args 指定引号策略（strong / weak）"
+    },
+    {
+      "label": "test-integration-db",
+      "type": "shell",
+      "command": "echo \"[simulated] test-integration-db\"",
+      "group": "test",
+      "problemMatcher": ["$eslint-compact"],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：问题匹配器 $eslint-compact"
+    },
+    {
+      "label": "test-integration-queue",
+      "type": "shell",
+      "command": ["echo", "[simulated] test-integration-queue"],
+      "group": {
+        "kind": "test"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：command 写成数组（引擎按空格拼接）"
+    },
+    {
+      "label": "test-e2e",
+      "dependsOn": ["test-e2e-smoke", "test-e2e-chrome", "test-e2e-firefox", "test-e2e-mobile"],
+      "dependsOrder": "parallel",
+      "group": "test",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "test-e2e-smoke",
+      "type": "shell",
+      "command": "echo \"[simulated] test-e2e-smoke\"",
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      },
+      "problemMatcher": "$tsc",
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：问题匹配器 $tsc"
+    },
+    {
+      "label": "test-e2e-chrome",
+      "type": "shell",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] test-e2e-chrome\")"],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "NODE_ENV": "production",
+          "CI": "true"
+        }
+      },
+      "group": {
+        "kind": "test"
+      },
+      "problemMatcher": [],
+      "detail": "shell：command + args 数组 + cwd / env 选项"
+    },
+    {
+      "label": "test-e2e-firefox",
+      "type": "shell",
+      "command": "echo \"[simulated] test-e2e-firefox\"",
+      "windows": {
+        "options": {
+          "shell": {
+            "executable": "powershell.exe",
+            "args": ["-NoProfile", "-Command"]
+          }
+        }
+      },
+      "linux": {
+        "options": {
+          "shell": {
+            "executable": "bash",
+            "args": ["-c"]
+          }
+        }
+      },
+      "osx": {
+        "options": {
+          "shell": {
+            "executable": "zsh",
+            "args": ["-c"]
+          }
+        }
+      },
+      "group": "test",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：按操作系统选择 shell（PowerShell / bash / zsh）"
+    },
+    {
+      "label": "test-e2e-mobile",
+      "type": "shell",
+      "command": "echo \"[simulated] test-e2e-mobile\"",
+      "group": {
+        "kind": "test"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：单行命令"
+    },
+    {
+      "label": "test-perf",
+      "dependsOn": ["test-perf-load", "test-perf-stress", "test-perf-soak"],
+      "dependsOrder": "parallel",
+      "group": "test",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "test-perf-load",
+      "type": "process",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] test-perf-load\")"],
+      "windows": {
+        "command": "node.exe"
+      },
+      "linux": {
+        "command": "node"
+      },
+      "osx": {
+        "command": "node"
+      },
+      "group": "test",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "process：windows / linux / osx 分别指定可执行文件"
+    },
+    {
+      "label": "test-perf-stress",
+      "type": "shell",
+      "command": "echo",
+      "args": ["WARN src/app.ts:20: test-perf-stress simulated warning"],
+      "group": {
+        "kind": "test"
+      },
+      "problemMatcher": {
+        "owner": "sim-inline",
+        "severity": "warning",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^WARN\\s+(.*):\\d+:\\s+(.*)$",
+          "file": 1,
+          "message": 2
+        }
+      },
+      "detail": "shell：内联问题匹配器对象（不具名，仅匹配本次任务输出）"
+    },
+    {
+      "label": "test-perf-soak",
+      "type": "process",
+      "command": "node",
+      "args": ["--version"],
+      "group": "test",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "process：独立进程（不经 shell），打印 Node 版本"
+    },
+    {
+      "label": "test-contract",
+      "dependsOn": ["test-contract-openapi", "test-contract-grpc"],
+      "dependsOrder": "parallel",
+      "group": "test",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "test-contract-openapi",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('src/app.ts:12:5: warning TS1234: test-contract-openapi simulated warning')"
+      ],
+      "group": {
+        "kind": "test"
+      },
+      "problemMatcher": {
+        "owner": "sim-styled",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^(.+):(\\d+):(\\d+):\\s+(warning|error)\\s+(\\w+):\\s+(.+)$",
+          "file": 1,
+          "location": 2,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：内联问题匹配器（路径:行:级别:编码；命名自定义匹配器受 schema 枚举限制，只能内联）"
+    },
+    {
+      "label": "test-contract-grpc",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        {
+          "value": "[simulated] test-contract-grpc",
+          "quoting": "strong"
+        },
+        {
+          "value": "second arg with spaces",
+          "quoting": "weak"
+        }
+      ],
+      "group": "test",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：args 指定引号策略（strong / weak）"
+    },
+    {
+      "label": "test-coverage",
+      "dependsOn": ["test-coverage-unit", "test-coverage-integration", "test-coverage-report"],
+      "dependsOrder": "parallel",
+      "group": "test",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "test-coverage-unit",
+      "type": "shell",
+      "command": "echo \"[simulated] test-coverage-unit\"",
+      "group": {
+        "kind": "test"
+      },
+      "problemMatcher": ["$eslint-compact"],
+      "detail": "shell：问题匹配器 $eslint-compact"
+    },
+    {
+      "label": "test-coverage-integration",
+      "type": "shell",
+      "command": ["echo", "[simulated] test-coverage-integration"],
+      "group": "test",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：command 写成数组（引擎按空格拼接）"
+    },
+    {
+      "label": "test-coverage-report",
+      "type": "shell",
+      "command": "echo \"[simulated] test-coverage-report\"",
+      "group": {
+        "kind": "test"
+      },
+      "problemMatcher": "$tsc",
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：问题匹配器 $tsc"
+    },
+    {
+      "label": "test-security",
+      "dependsOn": ["test-security-dependency", "test-security-sast", "test-security-secrets"],
+      "dependsOrder": "parallel",
+      "group": "test",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "test-security-dependency",
+      "type": "shell",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] test-security-dependency\")"],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "NODE_ENV": "production",
+          "CI": "true"
+        }
+      },
+      "group": "test",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：command + args 数组 + cwd / env 选项"
+    },
+    {
+      "label": "test-security-sast",
+      "type": "shell",
+      "command": "echo \"[simulated] test-security-sast\"",
+      "windows": {
+        "options": {
+          "shell": {
+            "executable": "powershell.exe",
+            "args": ["-NoProfile", "-Command"]
+          }
+        }
+      },
+      "linux": {
+        "options": {
+          "shell": {
+            "executable": "bash",
+            "args": ["-c"]
+          }
+        }
+      },
+      "osx": {
+        "options": {
+          "shell": {
+            "executable": "zsh",
+            "args": ["-c"]
+          }
+        }
+      },
+      "group": {
+        "kind": "test"
+      },
+      "problemMatcher": [],
+      "detail": "shell：按操作系统选择 shell（PowerShell / bash / zsh）"
+    },
+    {
+      "label": "test-security-secrets",
+      "type": "shell",
+      "command": "echo \"[simulated] test-security-secrets\"",
+      "group": "test",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：单行命令"
+    },
+
+    // ===== lint 域 =====
+    {
+      "label": "lint",
+      "dependsOn": [
+        "lint-eslint",
+        "lint-stylelint",
+        "lint-prettier",
+        "lint-commit",
+        "lint-spelling"
+      ],
+      "dependsOrder": "parallel",
+      "detail": "域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "lint-eslint",
+      "dependsOn": ["lint-eslint-src", "lint-eslint-webview", "lint-eslint-tests"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "lint-eslint-src",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('src/app.ts:12:5: warning TS1234: lint-eslint-src simulated warning')"
+      ],
+      "problemMatcher": {
+        "owner": "sim-styled",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^(.+):(\\d+):(\\d+):\\s+(warning|error)\\s+(\\w+):\\s+(.+)$",
+          "file": 1,
+          "location": 2,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：内联问题匹配器（路径:行:级别:编码；命名自定义匹配器受 schema 枚举限制，只能内联）"
+    },
+    {
+      "label": "lint-eslint-webview",
+      "type": "shell",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] lint-eslint-webview\")"],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "NODE_ENV": "production",
+          "CI": "true"
+        }
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：command + args 数组 + cwd / env 选项"
+    },
+    {
+      "label": "lint-eslint-tests",
+      "type": "shell",
+      "command": "echo \"[simulated] lint-eslint-tests\"",
+      "problemMatcher": ["$eslint-compact"],
+      "detail": "shell：问题匹配器 $eslint-compact"
+    },
+    {
+      "label": "lint-stylelint",
+      "dependsOn": ["lint-stylelint-css", "lint-stylelint-scss"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "lint-stylelint-css",
+      "type": "shell",
+      "command": "echo \"[simulated] lint-stylelint-css\"",
+      "problemMatcher": "$tsc",
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：问题匹配器 $tsc"
+    },
+    {
+      "label": "lint-stylelint-scss",
+      "type": "shell",
+      "command": "echo \"[simulated] lint-stylelint-scss\"",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：单行命令"
+    },
+    {
+      "label": "lint-prettier",
+      "dependsOn": ["lint-prettier-check", "lint-prettier-write"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "lint-prettier-check",
+      "type": "shell",
+      "command": "echo",
+      "args": ["WARN src/app.ts:20: lint-prettier-check simulated warning"],
+      "problemMatcher": {
+        "owner": "sim-inline",
+        "severity": "warning",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^WARN\\s+(.*):\\d+:\\s+(.*)$",
+          "file": 1,
+          "message": 2
+        }
+      },
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：内联问题匹配器对象（不具名，仅匹配本次任务输出）"
+    },
+    {
+      "label": "lint-prettier-write",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('src/app.ts:12:5: warning TS1234: lint-prettier-write simulated warning')"
+      ],
+      "problemMatcher": {
+        "owner": "sim-styled",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^(.+):(\\d+):(\\d+):\\s+(warning|error)\\s+(\\w+):\\s+(.+)$",
+          "file": 1,
+          "location": 2,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      },
+      "detail": "shell：内联问题匹配器（路径:行:级别:编码；命名自定义匹配器受 schema 枚举限制，只能内联）"
+    },
+    {
+      "label": "lint-commit",
+      "dependsOn": ["lint-commit-message", "lint-commit-conventional"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "lint-commit-message",
+      "type": "shell",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] lint-commit-message\")"],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "NODE_ENV": "production",
+          "CI": "true"
+        }
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：command + args 数组 + cwd / env 选项"
+    },
+    {
+      "label": "lint-commit-conventional",
+      "type": "shell",
+      "command": "echo \"[simulated] lint-commit-conventional\"",
+      "problemMatcher": ["$eslint-compact"],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：问题匹配器 $eslint-compact"
+    },
+    {
+      "label": "lint-spelling",
+      "dependsOn": ["lint-spelling-docs", "lint-spelling-comments"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "lint-spelling-docs",
+      "type": "shell",
+      "command": "echo \"[simulated] lint-spelling-docs\"",
+      "problemMatcher": "$tsc",
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：问题匹配器 $tsc"
+    },
+    {
+      "label": "lint-spelling-comments",
+      "type": "shell",
+      "command": "echo \"[simulated] lint-spelling-comments\"",
+      "problemMatcher": [],
+      "detail": "shell：单行命令"
+    },
+
+    // ===== deploy 域 =====
+    {
+      "label": "deploy",
+      "dependsOn": [
+        "deploy-web",
+        "deploy-api",
+        "deploy-worker",
+        "deploy-rollback",
+        "deploy-canary",
+        "deploy-region"
+      ],
+      "dependsOrder": "parallel",
+      "detail": "域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "deploy-web",
+      "dependsOn": ["deploy-web-dev", "deploy-web-staging", "deploy-web-prod"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "deploy-web-dev",
+      "type": "shell",
+      "command": "echo \"[simulated] deploy-web-dev\"",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：单行命令"
+    },
+    {
+      "label": "deploy-web-staging",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        "[simulated] deploy-web-staging",
+        "env=${input:targetEnv}",
+        "region=${input:deployRegion}"
+      ],
+      "problemMatcher": [],
+      "detail": "shell：两个输入变量（环境 + 地域）"
+    },
+    {
+      "label": "deploy-web-prod",
+      "type": "shell",
+      "command": "echo",
+      "args": ["[simulated] deploy-web-prod -> ${input:deployRegion}"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：输入变量 ${input:deployRegion}（运行时下拉选择地域）"
+    },
+    {
+      "label": "deploy-api",
+      "dependsOn": ["deploy-api-dev", "deploy-api-staging", "deploy-api-prod"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "deploy-api-dev",
+      "type": "shell",
+      "command": "echo",
+      "args": ["[simulated] deploy-api-dev -> ${input:targetEnv}"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：输入变量 ${input:targetEnv}（运行时下拉选择环境）"
+    },
+    {
+      "label": "deploy-api-staging",
+      "type": "shell",
+      "command": ["echo", "[simulated] deploy-api-staging"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：command 写成数组（引擎按空格拼接）"
+    },
+    {
+      "label": "deploy-api-prod",
+      "type": "shell",
+      "command": "echo",
+      "args": ["[simulated] deploy-api-prod", "confirmed=${input:confirmAction}"],
+      "problemMatcher": [],
+      "detail": "shell：执行前确认（输入变量 ${input:confirmAction}，默认 no）"
+    },
+    {
+      "label": "deploy-worker",
+      "dependsOn": [
+        "deploy-worker-dev",
+        "deploy-worker-staging",
+        "deploy-worker-prod",
+        "deploy-worker-scale"
+      ],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "deploy-worker-dev",
+      "type": "shell",
+      "command": "echo \"[simulated] deploy-worker-dev\"",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：单行命令"
+    },
+    {
+      "label": "deploy-worker-staging",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        "[simulated] deploy-worker-staging",
+        "env=${input:targetEnv}",
+        "region=${input:deployRegion}"
+      ],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：两个输入变量（环境 + 地域）"
+    },
+    {
+      "label": "deploy-worker-prod",
+      "type": "shell",
+      "command": "echo",
+      "args": ["[simulated] deploy-worker-prod -> ${input:deployRegion}"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：输入变量 ${input:deployRegion}（运行时下拉选择地域）"
+    },
+    {
+      "label": "deploy-worker-scale",
+      "type": "shell",
+      "command": "echo",
+      "args": ["[simulated] deploy-worker-scale -> ${input:targetEnv}"],
+      "problemMatcher": [],
+      "detail": "shell：输入变量 ${input:targetEnv}（运行时下拉选择环境）"
+    },
+    {
+      "label": "deploy-rollback",
+      "dependsOn": ["deploy-rollback-web", "deploy-rollback-api", "deploy-rollback-db"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "deploy-rollback-web",
+      "type": "shell",
+      "command": "echo",
+      "args": ["[simulated] deploy-rollback-web", "confirmed=${input:confirmAction}"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：执行前确认（输入变量 ${input:confirmAction}，默认 no）"
+    },
+    {
+      "label": "deploy-rollback-api",
+      "type": "shell",
+      "command": "echo",
+      "args": ["[simulated] deploy-rollback-api", "confirmed=${input:confirmAction}"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：执行前确认（输入变量 ${input:confirmAction}，默认 no）"
+    },
+    {
+      "label": "deploy-rollback-db",
+      "type": "shell",
+      "command": "echo \"[simulated] deploy-rollback-db\"",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：单行命令"
+    },
+    {
+      "label": "deploy-canary",
+      "dependsOn": ["deploy-canary-start", "deploy-canary-promote", "deploy-canary-abort"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "deploy-canary-start",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        "[simulated] deploy-canary-start",
+        "env=${input:targetEnv}",
+        "region=${input:deployRegion}"
+      ],
+      "problemMatcher": [],
+      "detail": "shell：两个输入变量（环境 + 地域）"
+    },
+    {
+      "label": "deploy-canary-promote",
+      "type": "shell",
+      "command": "echo",
+      "args": ["[simulated] deploy-canary-promote -> ${input:deployRegion}"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：输入变量 ${input:deployRegion}（运行时下拉选择地域）"
+    },
+    {
+      "label": "deploy-canary-abort",
+      "type": "shell",
+      "command": "echo",
+      "args": ["[simulated] deploy-canary-abort -> ${input:targetEnv}"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：输入变量 ${input:targetEnv}（运行时下拉选择环境）"
+    },
+    {
+      "label": "deploy-region",
+      "dependsOn": [
+        "deploy-region-cn-east",
+        "deploy-region-cn-north",
+        "deploy-region-us-west",
+        "deploy-region-eu-west"
+      ],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "deploy-region-cn-east",
+      "type": "shell",
+      "command": ["echo", "[simulated] deploy-region-cn-east"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：command 写成数组（引擎按空格拼接）"
+    },
+    {
+      "label": "deploy-region-cn-north",
+      "type": "shell",
+      "command": "echo",
+      "args": ["[simulated] deploy-region-cn-north", "confirmed=${input:confirmAction}"],
+      "problemMatcher": [],
+      "detail": "shell：执行前确认（输入变量 ${input:confirmAction}，默认 no）"
+    },
+    {
+      "label": "deploy-region-us-west",
+      "type": "shell",
+      "command": "echo \"[simulated] deploy-region-us-west\"",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：单行命令"
+    },
+    {
+      "label": "deploy-region-eu-west",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        "[simulated] deploy-region-eu-west",
+        "env=${input:targetEnv}",
+        "region=${input:deployRegion}"
+      ],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：两个输入变量（环境 + 地域）"
+    },
+
+    // ===== db 域 =====
+    {
+      "label": "db",
+      "dependsOn": ["db-migrate", "db-seed", "db-backup", "db-restore", "db-studio"],
+      "dependsOrder": "sequence",
+      "detail": "域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "db-migrate",
+      "dependsOn": ["db-migrate-up", "db-migrate-down", "db-migrate-status", "db-migrate-fresh"],
+      "dependsOrder": "sequence",
+      "detail": "区域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "db-migrate-up",
+      "type": "process",
+      "command": "node",
+      "args": ["--version"],
+      "problemMatcher": [],
+      "detail": "process：独立进程（不经 shell），打印 Node 版本"
+    },
+    {
+      "label": "db-migrate-down",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('src/app.ts:12:5: warning TS1234: db-migrate-down simulated warning')"
+      ],
+      "problemMatcher": {
+        "owner": "sim-styled",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^(.+):(\\d+):(\\d+):\\s+(warning|error)\\s+(\\w+):\\s+(.+)$",
+          "file": 1,
+          "location": 2,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      },
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：内联问题匹配器（路径:行:级别:编码；命名自定义匹配器受 schema 枚举限制，只能内联）"
+    },
+    {
+      "label": "db-migrate-status",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        {
+          "value": "[simulated] db-migrate-status",
+          "quoting": "strong"
+        },
+        {
+          "value": "second arg with spaces",
+          "quoting": "weak"
+        }
+      ],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：args 指定引号策略（strong / weak）"
+    },
+    {
+      "label": "db-migrate-fresh",
+      "type": "shell",
+      "command": "echo \"[simulated] db-migrate-fresh\"",
+      "problemMatcher": ["$eslint-compact"],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：问题匹配器 $eslint-compact"
+    },
+    {
+      "label": "db-seed",
+      "dependsOn": ["db-seed-dev", "db-seed-staging", "db-seed-demo"],
+      "dependsOrder": "sequence",
+      "detail": "区域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "db-seed-dev",
+      "type": "shell",
+      "command": ["echo", "[simulated] db-seed-dev"],
+      "problemMatcher": [],
+      "detail": "shell：command 写成数组（引擎按空格拼接）"
+    },
+    {
+      "label": "db-seed-staging",
+      "type": "shell",
+      "command": "echo \"[simulated] db-seed-staging\"",
+      "problemMatcher": "$tsc",
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：问题匹配器 $tsc"
+    },
+    {
+      "label": "db-seed-demo",
+      "type": "shell",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] db-seed-demo\")"],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "NODE_ENV": "production",
+          "CI": "true"
+        }
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：command + args 数组 + cwd / env 选项"
+    },
+    {
+      "label": "db-backup",
+      "dependsOn": ["db-backup-full", "db-backup-incremental", "db-backup-verify"],
+      "dependsOrder": "sequence",
+      "detail": "区域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "db-backup-full",
+      "type": "shell",
+      "command": "echo \"[simulated] db-backup-full\"",
+      "windows": {
+        "options": {
+          "shell": {
+            "executable": "powershell.exe",
+            "args": ["-NoProfile", "-Command"]
+          }
+        }
+      },
+      "linux": {
+        "options": {
+          "shell": {
+            "executable": "bash",
+            "args": ["-c"]
+          }
+        }
+      },
+      "osx": {
+        "options": {
+          "shell": {
+            "executable": "zsh",
+            "args": ["-c"]
+          }
+        }
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：按操作系统选择 shell（PowerShell / bash / zsh）"
+    },
+    {
+      "label": "db-backup-incremental",
+      "type": "shell",
+      "command": "echo \"[simulated] db-backup-incremental\"",
+      "problemMatcher": [],
+      "detail": "shell：单行命令"
+    },
+    {
+      "label": "db-backup-verify",
+      "type": "process",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] db-backup-verify\")"],
+      "windows": {
+        "command": "node.exe"
+      },
+      "linux": {
+        "command": "node"
+      },
+      "osx": {
+        "command": "node"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "process：windows / linux / osx 分别指定可执行文件"
+    },
+    {
+      "label": "db-restore",
+      "dependsOn": ["db-restore-latest", "db-restore-snapshot"],
+      "dependsOrder": "sequence",
+      "detail": "区域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "db-restore-latest",
+      "type": "shell",
+      "command": "echo",
+      "args": ["[simulated] db-restore-latest", "confirmed=${input:confirmAction}"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：执行前确认（输入变量 ${input:confirmAction}，默认 no）"
+    },
+    {
+      "label": "db-restore-snapshot",
+      "type": "process",
+      "command": "node",
+      "args": ["--version"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "process：独立进程（不经 shell），打印 Node 版本"
+    },
+    {
+      "label": "db-studio",
+      "dependsOn": ["db-studio-open", "db-studio-reset"],
+      "dependsOrder": "sequence",
+      "detail": "区域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "db-studio-open",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('src/app.ts:12:5: warning TS1234: db-studio-open simulated warning')"
+      ],
+      "problemMatcher": {
+        "owner": "sim-styled",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^(.+):(\\d+):(\\d+):\\s+(warning|error)\\s+(\\w+):\\s+(.+)$",
+          "file": 1,
+          "location": 2,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      },
+      "detail": "shell：内联问题匹配器（路径:行:级别:编码；命名自定义匹配器受 schema 枚举限制，只能内联）"
+    },
+    {
+      "label": "db-studio-reset",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        {
+          "value": "[simulated] db-studio-reset",
+          "quoting": "strong"
+        },
+        {
+          "value": "second arg with spaces",
+          "quoting": "weak"
+        }
+      ],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：args 指定引号策略（strong / weak）"
+    },
+
+    // ===== docs 域 =====
+    {
+      "label": "docs",
+      "dependsOn": ["docs-api", "docs-guide", "docs-site", "docs-changelog"],
+      "dependsOrder": "parallel",
+      "detail": "域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "docs-api",
+      "dependsOn": ["docs-api-openapi", "docs-api-graphql"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "docs-api-openapi",
+      "type": "process",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] docs-api-openapi\")"],
+      "windows": {
+        "command": "node.exe"
+      },
+      "linux": {
+        "command": "node"
+      },
+      "osx": {
+        "command": "node"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "process：windows / linux / osx 分别指定可执行文件"
+    },
+    {
+      "label": "docs-api-graphql",
+      "type": "shell",
+      "command": "echo",
+      "args": ["WARN src/app.ts:20: docs-api-graphql simulated warning"],
+      "problemMatcher": {
+        "owner": "sim-inline",
+        "severity": "warning",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^WARN\\s+(.*):\\d+:\\s+(.*)$",
+          "file": 1,
+          "message": 2
+        }
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：内联问题匹配器对象（不具名，仅匹配本次任务输出）"
+    },
+    {
+      "label": "docs-guide",
+      "dependsOn": ["docs-guide-quickstart", "docs-guide-cookbook"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "docs-guide-quickstart",
+      "type": "process",
+      "command": "node",
+      "args": ["--version"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "process：独立进程（不经 shell），打印 Node 版本"
+    },
+    {
+      "label": "docs-guide-cookbook",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('src/app.ts:12:5: warning TS1234: docs-guide-cookbook simulated warning')"
+      ],
+      "problemMatcher": {
+        "owner": "sim-styled",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^(.+):(\\d+):(\\d+):\\s+(warning|error)\\s+(\\w+):\\s+(.+)$",
+          "file": 1,
+          "location": 2,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      },
+      "detail": "shell：内联问题匹配器（路径:行:级别:编码；命名自定义匹配器受 schema 枚举限制，只能内联）"
+    },
+    {
+      "label": "docs-site",
+      "dependsOn": ["docs-site-dev", "docs-site-build", "docs-site-preview"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "docs-site-dev",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        {
+          "value": "[simulated] docs-site-dev",
+          "quoting": "strong"
+        },
+        {
+          "value": "second arg with spaces",
+          "quoting": "weak"
+        }
+      ],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：args 指定引号策略（strong / weak）"
+    },
+    {
+      "label": "docs-site-build",
+      "type": "shell",
+      "command": "echo \"[simulated] docs-site-build\"",
+      "problemMatcher": ["$eslint-compact"],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：问题匹配器 $eslint-compact"
+    },
+    {
+      "label": "docs-site-preview",
+      "type": "shell",
+      "command": ["echo", "[simulated] docs-site-preview"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：command 写成数组（引擎按空格拼接）"
+    },
+    {
+      "label": "docs-changelog",
+      "dependsOn": ["docs-changelog-preview", "docs-changelog-release"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "docs-changelog-preview",
+      "type": "shell",
+      "command": "echo \"[simulated] docs-changelog-preview\"",
+      "problemMatcher": "$tsc",
+      "detail": "shell：问题匹配器 $tsc"
+    },
+    {
+      "label": "docs-changelog-release",
+      "type": "shell",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] docs-changelog-release\")"],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "NODE_ENV": "production",
+          "CI": "true"
+        }
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：command + args 数组 + cwd / env 选项"
+    },
+
+    // ===== release 域 =====
+    {
+      "label": "release",
+      "dependsOn": [
+        "release-hotfix",
+        "release-minor",
+        "release-major",
+        "release-publish",
+        "release-tag"
+      ],
+      "dependsOrder": "sequence",
+      "detail": "域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "release-hotfix",
+      "dependsOn": ["release-hotfix-patch", "release-hotfix-verify"],
+      "dependsOrder": "sequence",
+      "detail": "区域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "release-hotfix-patch",
+      "type": "shell",
+      "command": "echo",
+      "args": ["[simulated] release-hotfix-patch", "tag=${input:versionTag}"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：输入变量 ${input:versionTag}（运行时输入版本号）"
+    },
+    {
+      "label": "release-hotfix-verify",
+      "type": "shell",
+      "command": "echo \"[simulated] release-hotfix-verify\"",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：单行命令"
+    },
+    {
+      "label": "release-minor",
+      "dependsOn": ["release-minor-notes"],
+      "dependsOrder": "sequence",
+      "detail": "区域聚合（步骤链的最后一步）：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "release-minor-branch",
+      "type": "process",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] release-minor-branch\")"],
+      "windows": {
+        "command": "node.exe"
+      },
+      "linux": {
+        "command": "node"
+      },
+      "osx": {
+        "command": "node"
+      },
+      "problemMatcher": [],
+      "detail": "process：windows / linux / osx 分别指定可执行文件"
+    },
+    {
+      "label": "release-minor-bump",
+      "type": "shell",
+      "command": "echo",
+      "args": ["WARN src/app.ts:20: release-minor-bump simulated warning"],
+      "dependsOn": ["release-minor-branch"],
+      "dependsOrder": "sequence",
+      "problemMatcher": {
+        "owner": "sim-inline",
+        "severity": "warning",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^WARN\\s+(.*):\\d+:\\s+(.*)$",
+          "file": 1,
+          "message": 2
+        }
+      },
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：内联问题匹配器对象（不具名，仅匹配本次任务输出）"
+    },
+    {
+      "label": "release-minor-notes",
+      "type": "process",
+      "command": "node",
+      "args": ["--version"],
+      "dependsOn": ["release-minor-bump"],
+      "dependsOrder": "sequence",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "process：独立进程（不经 shell），打印 Node 版本"
+    },
+    {
+      "label": "release-major",
+      "dependsOn": ["release-major-migrate"],
+      "dependsOrder": "sequence",
+      "detail": "区域聚合（步骤链的最后一步）：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "release-major-branch",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('src/app.ts:12:5: warning TS1234: release-major-branch simulated warning')"
+      ],
+      "problemMatcher": {
+        "owner": "sim-styled",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^(.+):(\\d+):(\\d+):\\s+(warning|error)\\s+(\\w+):\\s+(.+)$",
+          "file": 1,
+          "location": 2,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      },
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：内联问题匹配器（路径:行:级别:编码；命名自定义匹配器受 schema 枚举限制，只能内联）"
+    },
+    {
+      "label": "release-major-bump",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        {
+          "value": "[simulated] release-major-bump",
+          "quoting": "strong"
+        },
+        {
+          "value": "second arg with spaces",
+          "quoting": "weak"
+        }
+      ],
+      "dependsOn": ["release-major-branch"],
+      "dependsOrder": "sequence",
+      "problemMatcher": [],
+      "detail": "shell：args 指定引号策略（strong / weak）"
+    },
+    {
+      "label": "release-major-migrate",
+      "type": "shell",
+      "command": "echo \"[simulated] release-major-migrate\"",
+      "dependsOn": ["release-major-bump"],
+      "dependsOrder": "sequence",
+      "problemMatcher": ["$eslint-compact"],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：问题匹配器 $eslint-compact"
+    },
+    {
+      "label": "release-publish",
+      "dependsOn": ["release-publish-npm", "release-publish-vsix"],
+      "dependsOrder": "sequence",
+      "detail": "区域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "release-publish-npm",
+      "type": "shell",
+      "command": "echo",
+      "args": ["[simulated] release-publish-npm", "confirmed=${input:confirmAction}"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：执行前确认（输入变量 ${input:confirmAction}，默认 no）"
+    },
+    {
+      "label": "release-publish-vsix",
+      "type": "shell",
+      "command": "echo \"[simulated] release-publish-vsix\"",
+      "problemMatcher": "$tsc",
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：问题匹配器 $tsc"
+    },
+    {
+      "label": "release-tag",
+      "dependsOn": ["release-tag-create", "release-tag-push", "release-tag-list"],
+      "dependsOrder": "sequence",
+      "detail": "区域聚合：复合任务（dependsOn 顺序，自身无命令）"
+    },
+    {
+      "label": "release-tag-create",
+      "type": "shell",
+      "command": "echo",
+      "args": ["[simulated] release-tag-create", "tag=${input:versionTag}"],
+      "problemMatcher": [],
+      "detail": "shell：输入变量 ${input:versionTag}（运行时输入版本号）"
+    },
+    {
+      "label": "release-tag-push",
+      "type": "shell",
+      "command": "echo \"[simulated] release-tag-push\"",
+      "windows": {
+        "options": {
+          "shell": {
+            "executable": "powershell.exe",
+            "args": ["-NoProfile", "-Command"]
+          }
+        }
+      },
+      "linux": {
+        "options": {
+          "shell": {
+            "executable": "bash",
+            "args": ["-c"]
+          }
+        }
+      },
+      "osx": {
+        "options": {
+          "shell": {
+            "executable": "zsh",
+            "args": ["-c"]
+          }
+        }
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：按操作系统选择 shell（PowerShell / bash / zsh）"
+    },
+    {
+      "label": "release-tag-list",
+      "type": "shell",
+      "command": "echo \"[simulated] release-tag-list\"",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：单行命令"
+    },
+
+    // ===== watch 域 =====
+    {
+      "label": "watch",
+      "dependsOn": ["watch-web", "watch-node", "watch-docs", "watch-test"],
+      "dependsOrder": "parallel",
+      "detail": "域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "watch-web",
+      "dependsOn": ["watch-web-client", "watch-web-server", "watch-web-css"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "watch-web-client",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('watching: watch-web-client'); console.log('ready: watch-web-client'); setTimeout(() => {}, 60000)"
+      ],
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "sim-watch",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^ERROR:\\s+(.*):\\s+(.*)$",
+          "file": 1,
+          "message": 2
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "watching:.*",
+          "endsPattern": "ready:.*"
+        }
+      },
+      "presentation": {
+        "reveal": "silent",
+        "panel": "shared",
+        "clear": false,
+        "showReuseMessage": false
+      },
+      "promptOnClose": true,
+      "detail": "shell（后台）：isBackground + 带起止模式的匹配器，共享终端面板，60 秒后自行退出"
+    },
+    {
+      "label": "watch-web-server",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('watching: watch-web-server'); console.log('ready: watch-web-server'); setTimeout(() => {}, 60000)"
+      ],
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "sim-watch",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^ERROR:\\s+(.*):\\s+(.*)$",
+          "file": 1,
+          "message": 2
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "watching:.*",
+          "endsPattern": "ready:.*"
+        }
+      },
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true,
+        "showReuseMessage": false
+      },
+      "promptOnClose": true,
+      "detail": "shell（后台）：isBackground + 带起止模式的匹配器，独立终端面板，60 秒后自行退出"
+    },
+    {
+      "label": "watch-web-css",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('watching: watch-web-css'); console.log('ready: watch-web-css'); setTimeout(() => {}, 60000)"
+      ],
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "sim-watch",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^ERROR:\\s+(.*):\\s+(.*)$",
+          "file": 1,
+          "message": 2
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "watching:.*",
+          "endsPattern": "ready:.*"
+        }
+      },
+      "presentation": {
+        "reveal": "silent",
+        "panel": "shared",
+        "clear": false,
+        "showReuseMessage": false
+      },
+      "promptOnClose": true,
+      "detail": "shell（后台）：isBackground + 带起止模式的匹配器，共享终端面板，60 秒后自行退出"
+    },
+    {
+      "label": "watch-node",
+      "dependsOn": ["watch-node-api", "watch-node-worker"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "watch-node-api",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('watching: watch-node-api'); console.log('ready: watch-node-api'); setTimeout(() => {}, 60000)"
+      ],
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "sim-watch",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^ERROR:\\s+(.*):\\s+(.*)$",
+          "file": 1,
+          "message": 2
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "watching:.*",
+          "endsPattern": "ready:.*"
+        }
+      },
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true,
+        "showReuseMessage": false
+      },
+      "promptOnClose": true,
+      "detail": "shell（后台）：isBackground + 带起止模式的匹配器，独立终端面板，60 秒后自行退出"
+    },
+    {
+      "label": "watch-node-worker",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('watching: watch-node-worker'); console.log('ready: watch-node-worker'); setTimeout(() => {}, 60000)"
+      ],
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "sim-watch",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^ERROR:\\s+(.*):\\s+(.*)$",
+          "file": 1,
+          "message": 2
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "watching:.*",
+          "endsPattern": "ready:.*"
+        }
+      },
+      "presentation": {
+        "reveal": "silent",
+        "panel": "shared",
+        "clear": false,
+        "showReuseMessage": false
+      },
+      "promptOnClose": true,
+      "detail": "shell（后台）：isBackground + 带起止模式的匹配器，共享终端面板，60 秒后自行退出"
+    },
+    {
+      "label": "watch-docs",
+      "dependsOn": ["watch-docs-site"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "watch-docs-site",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('watching: watch-docs-site'); console.log('ready: watch-docs-site'); setTimeout(() => {}, 60000)"
+      ],
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "sim-watch",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^ERROR:\\s+(.*):\\s+(.*)$",
+          "file": 1,
+          "message": 2
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "watching:.*",
+          "endsPattern": "ready:.*"
+        }
+      },
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true,
+        "showReuseMessage": false
+      },
+      "promptOnClose": true,
+      "detail": "shell（后台）：isBackground + 带起止模式的匹配器，独立终端面板，60 秒后自行退出"
+    },
+    {
+      "label": "watch-test",
+      "dependsOn": ["watch-test-unit", "watch-test-e2e"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "watch-test-unit",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('watching: watch-test-unit'); console.log('ready: watch-test-unit'); setTimeout(() => {}, 60000)"
+      ],
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "sim-watch",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^ERROR:\\s+(.*):\\s+(.*)$",
+          "file": 1,
+          "message": 2
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "watching:.*",
+          "endsPattern": "ready:.*"
+        }
+      },
+      "presentation": {
+        "reveal": "silent",
+        "panel": "shared",
+        "clear": false,
+        "showReuseMessage": false
+      },
+      "promptOnClose": true,
+      "detail": "shell（后台）：isBackground + 带起止模式的匹配器，共享终端面板，60 秒后自行退出"
+    },
+    {
+      "label": "watch-test-e2e",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('watching: watch-test-e2e'); console.log('ready: watch-test-e2e'); setTimeout(() => {}, 60000)"
+      ],
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "sim-watch",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^ERROR:\\s+(.*):\\s+(.*)$",
+          "file": 1,
+          "message": 2
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "watching:.*",
+          "endsPattern": "ready:.*"
+        }
+      },
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true,
+        "showReuseMessage": false
+      },
+      "promptOnClose": true,
+      "detail": "shell（后台）：isBackground + 带起止模式的匹配器，独立终端面板，60 秒后自行退出"
+    },
+
+    // ===== sync 域 =====
+    {
+      "label": "sync",
+      "dependsOn": ["sync-deps", "sync-env", "sync-git"],
+      "dependsOrder": "parallel",
+      "detail": "域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "sync-deps",
+      "dependsOn": [
+        "sync-deps-install",
+        "sync-deps-update",
+        "sync-deps-audit",
+        "sync-deps-outdated"
+      ],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "sync-deps-install",
+      "type": "shell",
+      "command": "echo \"[simulated] sync-deps-install\"",
+      "problemMatcher": ["$eslint-compact"],
+      "detail": "shell：问题匹配器 $eslint-compact"
+    },
+    {
+      "label": "sync-deps-update",
+      "type": "shell",
+      "command": ["echo", "[simulated] sync-deps-update"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：command 写成数组（引擎按空格拼接）"
+    },
+    {
+      "label": "sync-deps-audit",
+      "type": "shell",
+      "command": "echo \"[simulated] sync-deps-audit\"",
+      "problemMatcher": "$tsc",
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：问题匹配器 $tsc"
+    },
+    {
+      "label": "sync-deps-outdated",
+      "type": "shell",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] sync-deps-outdated\")"],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "NODE_ENV": "production",
+          "CI": "true"
+        }
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：command + args 数组 + cwd / env 选项"
+    },
+    {
+      "label": "sync-env",
+      "dependsOn": ["sync-env-pull", "sync-env-push", "sync-env-diff"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "sync-env-pull",
+      "type": "shell",
+      "command": "echo \"[simulated] sync-env-pull\"",
+      "windows": {
+        "options": {
+          "shell": {
+            "executable": "powershell.exe",
+            "args": ["-NoProfile", "-Command"]
+          }
+        }
+      },
+      "linux": {
+        "options": {
+          "shell": {
+            "executable": "bash",
+            "args": ["-c"]
+          }
+        }
+      },
+      "osx": {
+        "options": {
+          "shell": {
+            "executable": "zsh",
+            "args": ["-c"]
+          }
+        }
+      },
+      "problemMatcher": [],
+      "detail": "shell：按操作系统选择 shell（PowerShell / bash / zsh）"
+    },
+    {
+      "label": "sync-env-push",
+      "type": "shell",
+      "command": "echo \"[simulated] sync-env-push\"",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：单行命令"
+    },
+    {
+      "label": "sync-env-diff",
+      "type": "process",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] sync-env-diff\")"],
+      "windows": {
+        "command": "node.exe"
+      },
+      "linux": {
+        "command": "node"
+      },
+      "osx": {
+        "command": "node"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "process：windows / linux / osx 分别指定可执行文件"
+    },
+    {
+      "label": "sync-git",
+      "dependsOn": ["sync-git-fetch", "sync-git-pull", "sync-git-submodules"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "sync-git-fetch",
+      "type": "shell",
+      "command": "echo",
+      "args": ["WARN src/app.ts:20: sync-git-fetch simulated warning"],
+      "problemMatcher": {
+        "owner": "sim-inline",
+        "severity": "warning",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^WARN\\s+(.*):\\d+:\\s+(.*)$",
+          "file": 1,
+          "message": 2
+        }
+      },
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：内联问题匹配器对象（不具名，仅匹配本次任务输出）"
+    },
+    {
+      "label": "sync-git-pull",
+      "type": "process",
+      "command": "node",
+      "args": ["--version"],
+      "problemMatcher": [],
+      "detail": "process：独立进程（不经 shell），打印 Node 版本"
+    },
+    {
+      "label": "sync-git-submodules",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('src/app.ts:12:5: warning TS1234: sync-git-submodules simulated warning')"
+      ],
+      "problemMatcher": {
+        "owner": "sim-styled",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^(.+):(\\d+):(\\d+):\\s+(warning|error)\\s+(\\w+):\\s+(.+)$",
+          "file": 1,
+          "location": 2,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      },
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：内联问题匹配器（路径:行:级别:编码；命名自定义匹配器受 schema 枚举限制，只能内联）"
+    },
+
+    // ===== tools 域 =====
+    {
+      "label": "tools",
+      "dependsOn": ["tools-env", "tools-info", "tools-http", "tools-codegen"],
+      "dependsOrder": "parallel",
+      "detail": "域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "tools-env",
+      "dependsOn": ["tools-env-show", "tools-env-path", "tools-env-node"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "tools-env-show",
+      "type": "process",
+      "command": "node",
+      "args": ["--version"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "process：独立进程（不经 shell），打印 Node 版本"
+    },
+    {
+      "label": "tools-env-path",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        {
+          "value": "[simulated] tools-env-path",
+          "quoting": "strong"
+        },
+        {
+          "value": "second arg with spaces",
+          "quoting": "weak"
+        }
+      ],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：args 指定引号策略（strong / weak）"
+    },
+    {
+      "label": "tools-env-node",
+      "type": "shell",
+      "command": "echo \"[simulated] tools-env-node\"",
+      "windows": {
+        "options": {
+          "shell": {
+            "executable": "powershell.exe",
+            "args": ["-NoProfile", "-Command"]
+          }
+        }
+      },
+      "linux": {
+        "options": {
+          "shell": {
+            "executable": "bash",
+            "args": ["-c"]
+          }
+        }
+      },
+      "osx": {
+        "options": {
+          "shell": {
+            "executable": "zsh",
+            "args": ["-c"]
+          }
+        }
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：按操作系统选择 shell（PowerShell / bash / zsh）"
+    },
+    {
+      "label": "tools-info",
+      "dependsOn": ["tools-info-versions", "tools-info-workspace", "tools-info-git"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "tools-info-versions",
+      "type": "process",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] tools-info-versions\")"],
+      "windows": {
+        "command": "node.exe"
+      },
+      "linux": {
+        "command": "node"
+      },
+      "osx": {
+        "command": "node"
+      },
+      "problemMatcher": [],
+      "detail": "process：windows / linux / osx 分别指定可执行文件"
+    },
+    {
+      "label": "tools-info-workspace",
+      "type": "shell",
+      "command": "echo",
+      "args": ["[simulated] tools-info-workspace", "origin=${env:FIXTURE_ORIGIN|unset}"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：环境变量读取 + 默认值：${env:FIXTURE_ORIGIN|unset}（值来自文件顶部 options.env）"
+    },
+    {
+      "label": "tools-info-git",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        "[simulated] tools-info-git",
+        "workspaceFolder=${workspaceFolder}",
+        "cwd=${cwd}",
+        "pathSeparator=${pathSeparator}",
+        "userHome=${userHome}"
+      ],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：变量：workspaceFolder / cwd / pathSeparator / userHome"
+    },
+    {
+      "label": "tools-http",
+      "dependsOn": ["tools-http-get", "tools-http-post", "tools-http-health"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "tools-http-get",
+      "type": "process",
+      "command": "node",
+      "args": ["--version"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "process：独立进程（不经 shell），打印 Node 版本"
+    },
+    {
+      "label": "tools-http-post",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        {
+          "value": "[simulated] tools-http-post",
+          "quoting": "strong"
+        },
+        {
+          "value": "second arg with spaces",
+          "quoting": "weak"
+        }
+      ],
+      "problemMatcher": [],
+      "detail": "shell：args 指定引号策略（strong / weak）"
+    },
+    {
+      "label": "tools-http-health",
+      "type": "shell",
+      "command": "echo \"[simulated] tools-http-health\"",
+      "windows": {
+        "options": {
+          "shell": {
+            "executable": "powershell.exe",
+            "args": ["-NoProfile", "-Command"]
+          }
+        }
+      },
+      "linux": {
+        "options": {
+          "shell": {
+            "executable": "bash",
+            "args": ["-c"]
+          }
+        }
+      },
+      "osx": {
+        "options": {
+          "shell": {
+            "executable": "zsh",
+            "args": ["-c"]
+          }
+        }
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：按操作系统选择 shell（PowerShell / bash / zsh）"
+    },
+    {
+      "label": "tools-codegen",
+      "dependsOn": ["tools-codegen-client", "tools-codegen-sdk", "tools-codegen-proto"],
+      "dependsOrder": "parallel",
+      "detail": "区域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "tools-codegen-client",
+      "type": "process",
+      "command": "node",
+      "args": ["-e", "console.log(\"[simulated] tools-codegen-client\")"],
+      "windows": {
+        "command": "node.exe"
+      },
+      "linux": {
+        "command": "node"
+      },
+      "osx": {
+        "command": "node"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "process：windows / linux / osx 分别指定可执行文件"
+    },
+    {
+      "label": "tools-codegen-sdk",
+      "type": "shell",
+      "command": "echo",
+      "args": ["[simulated] tools-codegen-sdk", "origin=${env:FIXTURE_ORIGIN|unset}"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：环境变量读取 + 默认值：${env:FIXTURE_ORIGIN|unset}（值来自文件顶部 options.env）"
+    },
+    {
+      "label": "tools-codegen-proto",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        "[simulated] tools-codegen-proto",
+        "workspaceFolder=${workspaceFolder}",
+        "cwd=${cwd}",
+        "pathSeparator=${pathSeparator}",
+        "userHome=${userHome}"
+      ],
+      "problemMatcher": [],
+      "detail": "shell：变量：workspaceFolder / cwd / pathSeparator / userHome"
+    },
+
+    // ===== infra 域 =====
+    {
+      "label": "infra",
+      "dependsOn": [
+        "infra-k8s-prod-eu-west-cluster-rolling",
+        "infra-k8s-prod-eu-west-cluster-scale",
+        "infra-k8s-prod-us-east-cluster-rolling",
+        "infra-k8s-stage-cn-north-cluster-rolling"
+      ],
+      "dependsOrder": "parallel",
+      "detail": "域聚合：复合任务（dependsOn 并行，自身无命令）"
+    },
+    {
+      "label": "infra-k8s-prod-eu-west-cluster-rolling",
+      "type": "shell",
+      "command": "echo",
+      "args": ["WARN src/app.ts:20: infra-k8s-prod-eu-west-cluster-rolling simulated warning"],
+      "problemMatcher": {
+        "owner": "sim-inline",
+        "severity": "warning",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^WARN\\s+(.*):\\d+:\\s+(.*)$",
+          "file": 1,
+          "message": 2
+        }
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：内联问题匹配器对象（不具名，仅匹配本次任务输出）"
+    },
+    {
+      "label": "infra-k8s-prod-eu-west-cluster-scale",
+      "type": "process",
+      "command": "node",
+      "args": ["--version"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "process：独立进程（不经 shell），打印 Node 版本"
+    },
+    {
+      "label": "infra-k8s-prod-us-east-cluster-rolling",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "-e",
+        "console.log('src/app.ts:12:5: warning TS1234: infra-k8s-prod-us-east-cluster-rolling simulated warning')"
+      ],
+      "problemMatcher": {
+        "owner": "sim-styled",
+        "source": "tasks-tree-fixture",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^(.+):(\\d+):(\\d+):\\s+(warning|error)\\s+(\\w+):\\s+(.+)$",
+          "file": 1,
+          "location": 2,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      },
+      "detail": "shell：内联问题匹配器（路径:行:级别:编码；命名自定义匹配器受 schema 枚举限制，只能内联）"
+    },
+    {
+      "label": "infra-k8s-stage-cn-north-cluster-rolling",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        {
+          "value": "[simulated] infra-k8s-stage-cn-north-cluster-rolling",
+          "quoting": "strong"
+        },
+        {
+          "value": "second arg with spaces",
+          "quoting": "weak"
+        }
+      ],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "shell：args 指定引号策略（strong / weak）"
+    },
+
+    // ===== npm 型任务（contributed type；脚本见上级目录 package.json） =====
+    {
+      "label": "npm-compile",
+      "type": "npm",
+      "group": {
+        "kind": "build"
+      },
+      "problemMatcher": "$tsc",
+      "detail": "npm：contributed type，由 npm 扩展解析 package.json 脚本",
+      "script": "compile"
+    },
+    {
+      "label": "npm-watch",
+      "type": "npm",
+      "group": "build",
+      "isBackground": true,
+      "problemMatcher": [],
+      "detail": "npm：contributed type，由 npm 扩展解析 package.json 脚本",
+      "script": "watch"
+    },
+    {
+      "label": "npm-lint",
+      "type": "npm",
+      "problemMatcher": [],
+      "detail": "npm：contributed type，由 npm 扩展解析 package.json 脚本",
+      "script": "lint"
+    },
+    {
+      "label": "npm-format-check",
+      "type": "npm",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "shared"
+      },
+      "detail": "npm：contributed type，由 npm 扩展解析 package.json 脚本",
+      "script": "format:check"
+    },
+    {
+      "label": "npm-build-host",
+      "type": "npm",
+      "group": "build",
+      "problemMatcher": [],
+      "detail": "npm：contributed type，由 npm 扩展解析 package.json 脚本",
+      "script": "build:host"
+    },
+    {
+      "label": "npm-build-webview",
+      "type": "npm",
+      "group": "build",
+      "problemMatcher": [],
+      "detail": "npm：contributed type，由 npm 扩展解析 package.json 脚本",
+      "script": "build:webview"
+    },
+    {
+      "label": "npm-test-unit",
+      "type": "npm",
+      "group": "test",
+      "problemMatcher": [],
+      "detail": "npm：contributed type，由 npm 扩展解析 package.json 脚本",
+      "script": "test:unit"
+    },
+    {
+      "label": "npm-test-e2e",
+      "type": "npm",
+      "group": "test",
+      "problemMatcher": [],
+      "detail": "npm：contributed type，由 npm 扩展解析 package.json 脚本",
+      "script": "test:e2e"
+    },
+    {
+      "label": "npm-gate",
+      "type": "npm",
+      "group": "build",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      },
+      "detail": "npm：contributed type，由 npm 扩展解析 package.json 脚本",
+      "script": "gate"
+    },
+    {
+      "label": "npm-package-vsix",
+      "type": "npm",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "shared",
+        "clear": true
+      },
+      "detail": "npm：contributed type，由 npm 扩展解析 package.json 脚本",
+      "script": "package:vsix"
+    },
+
+    // ===== 分隔符边界（连续 / 首尾分隔符的空段被忽略） =====
+    {
+      "label": "release--hotfix-quick",
+      "type": "process",
+      "command": "node",
+      "args": ["--version"],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "detail": "process：独立进程（不经 shell），打印 Node 版本"
+    },
+    {
+      "label": "tools-selfcheck-",
+      "type": "shell",
+      "command": "echo",
+      "args": [
+        {
+          "value": "[simulated] tools-selfcheck-",
+          "quoting": "strong"
+        },
+        {
+          "value": "second arg with spaces",
+          "quoting": "weak"
+        }
+      ],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "close": true
+      },
+      "detail": "shell：args 指定引号策略（strong / weak）"
+    },
+    {
+      "label": "-deploy-smoke",
+      "type": "shell",
+      "command": "echo \"[simulated] -deploy-smoke\"",
+      "windows": {
+        "options": {
+          "shell": {
+            "executable": "powershell.exe",
+            "args": ["-NoProfile", "-Command"]
+          }
+        }
+      },
+      "linux": {
+        "options": {
+          "shell": {
+            "executable": "bash",
+            "args": ["-c"]
+          }
+        }
+      },
+      "osx": {
+        "options": {
+          "shell": {
+            "executable": "zsh",
+            "args": ["-c"]
+          }
+        }
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "never",
+        "panel": "new",
+        "echo": false
+      },
+      "detail": "shell：按操作系统选择 shell（PowerShell / bash / zsh）"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "name": "tasks-tree-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "description": "任务树形分组夹具（tests/fixtures/tasks-tree）：npm 型任务引用的占位脚本，全部只打印、没有副作用。脚本名与仓库根 package.json 保持一致。",
+  "scripts": {
+    "compile": "echo [simulated] compile",
+    "watch": "node -e \"console.log('[simulated] watch'); setTimeout(() => {}, 60000)\"",
+    "lint": "echo [simulated] lint",
+    "format:check": "echo [simulated] format:check",
+    "build:host": "echo [simulated] build:host",
+    "build:webview": "echo [simulated] build:webview",
+    "test:unit": "echo [simulated] test:unit",
+    "test:e2e": "echo [simulated] test:e2e",
+    "gate": "echo [simulated] gate",
+    "package:vsix": "echo [simulated] package:vsix"
+  }
+}
