@@ -142,9 +142,10 @@ src/test/（unit: Vitest + vscode 测试桩；集成: mocha + @vscode/test-elect
 ## 已知事项
 
 - 集成测试依赖 `.vscode-test/` 缓存；删除后首次门禁/测试会重新下载 VS Code。
-- 工作区运行时数据文件（`.vscode/*.drafts.json` / `favorites.json` /
-  `quick-commands.json` 等）已 gitignore——新增落盘文件同步 `.gitignore`
-  （v2.0 起本地脏检查随 BuildService 退役）。
+- 工作区运行时数据文件（`.vscode/*.drafts.json` 等）已 gitignore——新增落盘文件同步
+  `.gitignore`（v2.0 起本地脏检查随 BuildService 退役）。**注意 v5.4.0 起收藏夹 /
+  快捷命令已不落工作区**（改到 globalStorage，见 21 方案），`.vscode/favorites.json` /
+  `.vscode/quick-commands.json` 的 gitignore 行只为历史遗留文件保留。
 - v4.0.0 串口 / v5.0.0 书签功能已下线：激活时会一次性清理遗留数据
   （串口：数据文件 + SecretStorage 密码 + globalState 旧键；书签：工作区与
   globalStorage 数据文件），见 `services/legacyFeatureCleanup.ts`。
