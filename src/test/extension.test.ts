@@ -27,6 +27,7 @@ import {
 import { TaskExplorerTreeProvider } from '../extension/features/taskExplorer/taskExplorerTreeProvider'
 import { TaskStatusTracker } from '../extension/features/taskExplorer/taskStatusTracker'
 import { TaskUsageStore } from '../extension/features/taskExplorer/taskUsageStore'
+import { createLogger } from '../extension/services/logger'
 import type { TaskExplorerNode } from '../extension/features/taskExplorer/taskExplorerTreeProvider'
 
 /**
@@ -85,6 +86,7 @@ async function findTaskNode(
 /** 宿主侧 provider 装配（真实 vscode API + 内存 Memento）。 */
 function makeHostTaskProvider() {
   const output = vscode.window.createOutputChannel('TaskExplorer E2E')
+  const logger = createLogger(output, { readLevel: () => 'debug' })
   const backing = new Map<string, unknown>()
   const memento = {
     get: (key: string, defaultValue?: unknown) =>
@@ -93,9 +95,9 @@ function makeHostTaskProvider() {
     keys: () => [...backing.keys()],
     setKeysForSync: () => undefined,
   } as unknown as vscode.Memento
-  const usage = new TaskUsageStore(memento, output)
-  const status = new TaskStatusTracker(output)
-  const provider = new TaskExplorerTreeProvider(usage, status, output)
+  const usage = new TaskUsageStore(memento, logger)
+  const status = new TaskStatusTracker(logger)
+  const provider = new TaskExplorerTreeProvider(usage, status, logger)
   return {
     provider,
     usage,

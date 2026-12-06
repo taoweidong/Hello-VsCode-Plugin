@@ -1,9 +1,14 @@
 import * as vscode from 'vscode'
 import type { WorkspaceTaskEntry } from './taskSource'
 import { isWorkspaceFileTask, taskKey, taskRef } from './taskSource'
-import { TaskExplorerTreeProvider, type TaskExplorerNode } from './taskExplorerTreeProvider'
+import {
+  TaskExplorerTreeProvider,
+  type LoadTrigger,
+  type TaskExplorerNode,
+} from './taskExplorerTreeProvider'
 import { TaskStatusTracker } from './taskStatusTracker'
 import { reasonOf } from '../../services/errors'
+import type { Logger, ScopedLogger } from '../../services/logger'
 import { TaskUsageStore } from './taskUsageStore'
 import { locateTaskLabel } from './tasksJsonLocator'
 
@@ -68,24 +73,23 @@ export class TaskExplorerController implements vscode.Disposable {
   private readonly watcher: vscode.FileSystemWatcher
   private readonly subscriptions: vscode.Disposable[] = []
   private debounceTimer: ReturnType<typeof setTimeout> | undefined
+  private readonly log: ScopedLogger
 
-  constructor(
-    workspaceState: vscode.Memento,
-    private readonly output: vscode.OutputChannel
-  ) {
-    this.usage = new TaskUsageStore(workspaceState, output)
-    this.status = new TaskStatusTracker(output)
-    this.treeProvider = new TaskExplorerTreeProvider(this.usage, this.status, output)
+  constructor(workspaceState: vscode.Memento, logger: Logger) {
+    this.log = logger.child('taskExplorer')
+    this.usage = new TaskUsageStore(workspaceState, logger)
+    this.status = new TaskStatusTracker(logger)
+    this.treeProvider = new TaskExplorerTreeProvider(this.usage, this.status, logger)
 
     this.watcher = vscode.workspace.createFileSystemWatcher('**/.vscode/tasks.json')
-    const scheduleRefresh = (): void => this.scheduleDebouncedRefresh()
+    const scheduleRefresh = (): void => this.scheduleDebouncedRefresh('watcher')
     this.subscriptions.push(
       this.watcher,
       this.watcher.onDidChange(scheduleRefresh),
       this.watcher.onDidCreate(scheduleRefresh),
       this.watcher.onDidDelete(scheduleRefresh),
-      vscode.workspace.onDidChangeWorkspaceFolders(() => void this.refresh()),
-      vscode.workspace.onDidGrantWorkspaceTrust(() => void this.refresh())
+      vscode.workspace.onDidChangeWorkspaceFolders(() => void this.load('workspace')),
+      vscode.workspace.onDidGrantWorkspaceTrust(() => void this.load('trust'))
     )
   }
 
@@ -93,20 +97,24 @@ export class TaskExplorerController implements vscode.Disposable {
 
   /** 手动刷新：清空去抖队列并立即重新 fetchTasks */
   refresh(): void {
+    this.load('manual')
+  }
+
+  private load(trigger: LoadTrigger): void {
     if (this.debounceTimer !== undefined) {
       clearTimeout(this.debounceTimer)
       this.debounceTimer = undefined
     }
-    void this.treeProvider.refresh()
+    void this.treeProvider.refresh(trigger)
   }
 
-  private scheduleDebouncedRefresh(): void {
+  private scheduleDebouncedRefresh(trigger: LoadTrigger): void {
     if (this.debounceTimer !== undefined) {
       clearTimeout(this.debounceTimer)
     }
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = undefined
-      void this.treeProvider.refresh()
+      void this.treeProvider.refresh(trigger)
     }, WATCHER_DEBOUNCE_MS)
   }
 
@@ -144,7 +152,7 @@ export class TaskExplorerController implements vscode.Disposable {
       this.usage.recordRun(entry.ref) // executeTask 成功提交后才记入最近运行
     } catch (error) {
       const message = reasonOf(error)
-      this.output.appendLine(`[taskExplorer] 运行失败：${message}`)
+      this.log.error(`运行失败：${message}`)
       void vscode.window.showErrorMessage(`运行任务失败：${message}`)
     }
   }

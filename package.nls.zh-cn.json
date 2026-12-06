@@ -77,5 +77,7 @@
   "configuration.taskGroupStripTaskLabel.description": "叶子任务剥掉分组前缀只显示剩余段（完整名见 tooltip）。",
   "configuration.taskNumLastTasks.description": "「最近运行」分组展示的任务条数（存储上限恒为 20）。",
   "configuration.taskExpanded.description": "特殊分组（最近运行 / 收藏）的默认展开状态。手动展开/折叠由 VS Code 记忆。",
-  "configuration.quickCommandReuseTerminal.description": "执行快捷命令时复用名为 QuickCommand 的专用终端（关闭则每次新建）。"
+  "configuration.quickCommandReuseTerminal.description": "执行快捷命令时复用名为 QuickCommand 的专用终端（关闭则每次新建）。",
+  "command.showDiagnostics.title": "显示诊断报告",
+  "configuration.logLevel.description": "统一日志级别（off / error / warn / info / debug）。"
 }

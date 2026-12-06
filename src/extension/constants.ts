@@ -69,6 +69,9 @@ export const COMMAND = {
   /** 打开启动任务的输出通道 */
   showEnvironmentOutput: 'extStarter.showEnvironmentOutput',
 
+  /** 打开诊断报告（v5.2.0：环境 / 最近加载 / 最近失败 / 最近告警与错误，未保存 Markdown） */
+  showDiagnostics: 'extStarter.showDiagnostics',
+
   // 环境初始化
   /** 环境初始化：执行全部步骤 */
   runAllInit: 'extStarter.runAllInit',
@@ -205,6 +208,9 @@ export const CONFIG = {
 
   /** 快捷命令执行时是否复用专用终端 QuickCommand（v3.5，16 方案；false = 每次新建） */
   quickCommandReuseTerminal: 'quickCommandReuseTerminal',
+
+  /** 统一日志级别 off / error / warn / info / debug（v5.2.0） */
+  logLevel: 'logLevel',
 } as const
 
 /**

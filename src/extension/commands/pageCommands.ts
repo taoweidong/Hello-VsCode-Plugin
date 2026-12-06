@@ -1,6 +1,9 @@
 import * as vscode from 'vscode'
-import { COMMAND } from '../constants'
+import { COMMAND, CONFIG } from '../constants'
 import type { InitService } from '../features/init/initService'
+import type { TaskExplorerController } from '../features/taskExplorer/taskExplorerController'
+import { buildDiagnosticsReport } from '../services/diagnostics'
+import type { LogLevel, Logger } from '../services/logger'
 import { findProbeByLabel } from '../tasks/probes'
 import type { TaskRunner } from '../tasks/taskRunner'
 import { WebviewController } from '../../webview/host/webviewController'
@@ -8,13 +11,18 @@ import { type CommandRegistrar, statusIcon } from './shared'
 
 /**
  * 功能页面场景命令分组（C-15 拆分；09 方案阶段 2 后）——组件画廊 /
- * 环境信息 / 环境初始化 / 任务管理（v2.6：Webview 弹框 taskManager）。
+ * 环境信息 / 环境初始化 / 任务管理（v2.6：Webview 弹框 taskManager）/
+ * 诊断报告（v5.2.0）。
  */
 
 /** 本组依赖（CommandDeps 中与本组相关的字段，由 index.ts 组装时整体传入）。 */
 export interface PageCommandDeps {
   taskRunner: TaskRunner
   outputChannel: vscode.OutputChannel
+  /** 统一日志（v5.2.0）：诊断报告取其缓冲 */
+  logger: Logger
+  /** 扩展版本号（诊断报告环境段） */
+  extensionVersion: string
   initService: InitService
   /** 打开任务管理弹框（v2.6：TaskManagerPanel.createOrShow，由 extension.ts 注入）。 */
   openTaskManager: () => void
@@ -24,17 +32,22 @@ export interface PageCommandDeps {
   context: vscode.ExtensionContext
   /** 单探针重检（09 方案 §6.1：树节点单击「重新检测此项」的路由目标）。 */
   recheckEnvironmentItem: (label: string) => Promise<void>
+  /** 任务管理器（v5.2.0：诊断报告取最近加载埋点与失败记录） */
+  taskExplorer: TaskExplorerController
 }
 
 export function registerPageCommands(register: CommandRegistrar, deps: PageCommandDeps): void {
   const {
     taskRunner,
     outputChannel,
+    logger,
+    extensionVersion,
     initService,
     openTaskManager,
     refreshTaskManager,
     context,
     recheckEnvironmentItem,
+    taskExplorer,
   } = deps
 
   /* ---------- 开发用：组件画廊（设计系统视觉验收基准） ---------- */
@@ -54,6 +67,26 @@ export function registerPageCommands(register: CommandRegistrar, deps: PageComma
 
   register(COMMAND.showEnvironmentOutput, () => {
     outputChannel.show(true)
+  })
+
+  /* ---------- 诊断报告（v5.2.0）：未保存 Markdown，不落盘、不新增 Webview 页面 ---------- */
+  register(COMMAND.showDiagnostics, async () => {
+    const report = buildDiagnosticsReport({
+      version: extensionVersion,
+      logLevel: vscode.workspace
+        .getConfiguration(CONFIG.section)
+        .get<LogLevel>(CONFIG.logLevel, 'info'),
+      isTrusted: vscode.workspace.isTrusted,
+      workspaceFolders: vscode.workspace.workspaceFolders?.length ?? 0,
+      loads: taskExplorer.treeProvider.recentLoads(),
+      failures: taskExplorer.status.failureRecords(),
+      logs: logger.recent('warn'),
+    })
+    const document = await vscode.workspace.openTextDocument({
+      content: report,
+      language: 'markdown',
+    })
+    await vscode.window.showTextDocument(document, { preview: false })
   })
 
   /* ---------- 功能页面：环境初始化（清单 + 单步动作模式） ---------- */

@@ -77,5 +77,7 @@
   "configuration.taskGroupStripTaskLabel.description": "Strip the group prefix from leaf task labels (full name stays in the tooltip).",
   "configuration.taskNumLastTasks.description": "How many recently run tasks to display in the \"Recent\" group (storage keeps up to 20).",
   "configuration.taskExpanded.description": "Default expanded state of the special groups (recent / favorites). Manual toggling is remembered by VS Code.",
-  "configuration.quickCommandReuseTerminal.description": "Reuse one dedicated terminal named \"QuickCommand\" when executing quick commands (turn off to create a new terminal per run)."
+  "configuration.quickCommandReuseTerminal.description": "Reuse one dedicated terminal named \"QuickCommand\" when executing quick commands (turn off to create a new terminal per run).",
+  "command.showDiagnostics.title": "Show Diagnostics",
+  "configuration.logLevel.description": "Log level for the unified logger (off / error / warn / info / debug)."
 }

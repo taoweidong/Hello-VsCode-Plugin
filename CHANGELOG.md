@@ -4,6 +4,79 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [5.2.1] - 2026-12-06
+
+### 优化（侧边栏六棵树的渲染流畅度）
+
+- **稳定节点身份**：六棵树（任务树 / 收藏夹 / 快捷命令 / 环境信息 / 环境初始化 /
+  任务管理）补齐 `TreeItem.id`——此前信息占位节点（空态 / 加载 / 错误行）没有 id，
+  刷新后必然丢展开态与选中态；节点对象按 id 复用（新增
+  `services/treeNodeCache.ts`），数据对象换代时就地更新字段、节点身份不变（定向
+  刷新按对象身份定位，身份不稳则退化为整树重建）；
+- **按需 / 定向刷新**：新增 `services/treeRefresh.ts`（`TreeRefreshPlanner`）。每个
+  provider 维护上次渲染签名：签名全等 → **不**触发 `onDidChangeTreeData`（任务管理
+  3s 轮询拉到相同数据不再整树重建）；局部节点签名变化 → 只 `fire` 这些节点；根节点
+  集合增删 / 顺序变化 → 整树 `fire`。视图取数（`getChildren`）即基线，视图尚未取数
+  时的首次变化一律整树刷新，不会漏刷；
+- **单次渲染成本**：
+  - 任务树 tooltip 按 entry 对象 + 渲染状态签名缓存（WeakMap，entry 换代自动失效，
+    运行 / 收藏 / 失败态变化即重建），不再每次渲染拼字符串；
+  - `tasks.json` URI 按工作区文件夹缓存，`file` / `taskFolder` 节点不再每次
+    `Uri.joinPath`；分组配置随模型重建取快照，`getChildren` 兜底分支不再读配置；
+  - `collectRecent` 去重由 O(n²) 的 `matched.some()` 改 `Set`；快捷命令根
+    `getChildren` 的「分组 × 命令」重复 `filter` 改一次 Map 分桶；环境初始化
+    `getChildren` 不再两次读状态。
+
+### 实测（真实 VS Code 宿主 + CDP 巡检）
+
+- 任务管理视图 12s（4 个轮询周期）内列表 DOM 变更 **0 次**，选中态保留；
+- 任务树运行 / 结束真实任务：三个分组与 `tasks.json` / 虚拟文件夹展开态全程保留，
+  同 key 单节点场景下选中态全程保留（图标 `sync~spin` → `terminal` 正常翻转）；
+- 1024px / 820px 窄视口下列表无横向溢出（`scrollWidth === clientWidth`）；
+- 门禁全量通过（含第 ⑧ 步宿主集成 23 例）；单测 68 文件 / 867 例绿（v5.2.0 为
+  66 文件 / 817 例）。
+
+### 兼容性
+
+- 无命令 / 配置 / 数据格式变更；服务层事件契约不变（仍为 `EventEmitter<void>`，
+  差分在 provider 内部完成）。
+
+## [5.2.0] - 2026-12-06
+
+### 新增（统一日志 + 诊断命令 + 任务失败检测）
+
+- **统一日志 `services/logger.ts`**：级别（`off` / `error` / `warn` / `info` /
+  `debug`，每次写入时读取，设置改动即时生效）、统一行格式
+  `HH:mm:ss.SSS [level] [scope] message {meta}`（scope 一律英文标识，消除此前
+  `[taskExplorer]` 与 `[收藏夹]` 混排）、凭据脱敏（`password=` / `token:` /
+  `--secret x` 与 meta 中的 secret-like 键一律掩码为 `***`，路径与任务名不脱敏）、
+  环形缓冲（供诊断命令汇总，不落盘）；新配置项 `extStarter.logLevel`（默认 `info`）；
+- **诊断命令 `extStarter.showDiagnostics`**：以未保存 Markdown 打开诊断报告——版本 /
+  日志级别 / 工作区信任 / 文件夹数、最近加载埋点（触发源 / 结果 / 条目数 / 耗时 /
+  失败原因）、最近任务失败（任务名 / 退出码 / 结束时间）、最近 warn 与 error 日志；
+- **任务失败检测**：订阅 `tasks.onDidEndTaskProcess`——非 0 退出码记为失败并写
+  error 日志，0 清除记录，`exitCode === undefined`（任务被终止）不构成判定、也不
+  覆盖既有记录，任务再次启动即清除失败态；树中该任务显示 `error` 图标 +
+  「上次失败 · 退出码 N」+ tooltip 状态，失败态翻转纳入差分定向刷新（只刷新该任务
+  节点）。
+
+### 修复（任务树加载加固）
+
+- **收尾间隙丢请求**：`inflight` 此前挂在 promise 的 `.finally()` 上，「补刷循环已
+  退出、inflight 尚未清空」的微任务窗口内到达的刷新请求会被静默吞掉；改为在
+  `drainRefresh` 的 `finally` 内清空（与循环退出同一同步段）；
+- **加载超时**：`fetchTasks` 超过 10s 判失败——保留上次结果、置 error 节点并写
+  日志；被放弃的加载晚到时不再覆盖当前模型（`fetchTasks` 没有 AbortSignal，只能
+  放弃结果并吞掉其晚到拒绝）；
+- **并发首屏挂起**：并发根 `getChildren` 此前各自建计时器并互相清掉，后发起者可能
+  永久挂起；改为共享同一次首屏等待（单例）；
+- **加载埋点**：每次加载记录触发源（`manual` / `watcher` / `workspace` / `trust` /
+  `first-paint`）、结果、条目数、耗时与失败原因，并写日志；
+- **渲染快照**：运行 / 收藏 / 失败三态在建树时一次取全，`getTreeItem` 只做 O(1)
+  查表，不再逐节点扫描 `taskExecutions` 与收藏数组；
+- **非法记录日志不再 dump 原始值**：任务收藏 / 最近运行存储的非法条目只记键名
+  （原始值可能含工作区路径等用户数据）。
+
 ## [5.1.5] - 2026-12-06
 
 ### 优化（界面流畅度与页面布局整体优化——任务树加载为重点）

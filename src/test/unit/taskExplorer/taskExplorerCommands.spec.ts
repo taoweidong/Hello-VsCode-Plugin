@@ -4,6 +4,7 @@ import { COMMAND } from '../../../extension/constants'
 import { registerTaskExplorerCommands } from '../../../extension/commands/taskExplorerCommands'
 import { TaskExplorerController } from '../../../extension/features/taskExplorer/taskExplorerController'
 import type { WorkspaceTaskEntry } from '../../../extension/features/taskExplorer/taskSource'
+import { createLogger } from '../../../extension/services/logger'
 import {
   __resetStubs,
   __setDocument,
@@ -41,7 +42,7 @@ describe('registerTaskExplorerCommands（任务管理器命令）', () => {
     const registered = new Map<string, (...args: unknown[]) => unknown>()
     const controller = new TaskExplorerController(
       createMementoStub(),
-      vscode.window.createOutputChannel('test')
+      createLogger(vscode.window.createOutputChannel('test'), { readLevel: () => 'debug' })
     )
     registerTaskExplorerCommands((id, cb) => registered.set(id, cb), { controller })
     expect([...registered.keys()].sort()).toEqual(
@@ -63,7 +64,7 @@ describe('registerTaskExplorerCommands（任务管理器命令）', () => {
     const registered = new Map<string, (...args: unknown[]) => unknown>()
     const controller = new TaskExplorerController(
       createMementoStub(),
-      vscode.window.createOutputChannel('test')
+      createLogger(vscode.window.createOutputChannel('test'), { readLevel: () => 'debug' })
     )
     registerTaskExplorerCommands((id, cb) => registered.set(id, cb), { controller })
     const invoke = (id: string, ...args: unknown[]): unknown => registered.get(id)?.(...args)
@@ -107,7 +108,7 @@ describe('registerTaskExplorerCommands（任务管理器命令）', () => {
     const registered = new Map<string, (...args: unknown[]) => unknown>()
     const controller = new TaskExplorerController(
       createMementoStub(),
-      vscode.window.createOutputChannel('test')
+      createLogger(vscode.window.createOutputChannel('test'), { readLevel: () => 'debug' })
     )
     registerTaskExplorerCommands((id, cb) => registered.set(id, cb), { controller })
     const invoke = (id: string, ...args: unknown[]): unknown => registered.get(id)?.(...args)

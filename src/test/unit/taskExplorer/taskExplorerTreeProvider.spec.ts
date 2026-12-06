@@ -2,14 +2,17 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import * as vscode from 'vscode'
 import {
   FIRST_PAINT_WAIT_MS,
+  LOAD_TIMEOUT_MS,
   TaskExplorerTreeProvider,
   type TaskExplorerNode,
 } from '../../../extension/features/taskExplorer/taskExplorerTreeProvider'
 import { type WorkspaceTaskEntry } from '../../../extension/features/taskExplorer/taskSource'
 import { TaskStatusTracker } from '../../../extension/features/taskExplorer/taskStatusTracker'
 import { TaskUsageStore } from '../../../extension/features/taskExplorer/taskUsageStore'
+import { createLogger } from '../../../extension/services/logger'
 import {
   __fireTaskEnd,
+  __fireTaskEndProcess,
   __fireTaskStart,
   __resetStubs,
   __setConfig,
@@ -25,6 +28,7 @@ import { makeFolder, makeShellExecution, makeTask, setWorkspace } from './suppor
  * 树视图（10 方案 §7，§11.2 用例 ①-⑭）：三组固定顺序、空态占位、
  * 四种 contextValue、运行态图标、失效 ref 隐藏、失败保留旧数据。
  * v5.1.5：首屏骨架 / 在途补刷 / 差分定向刷新 / 分组设置就地重建。
+ * v5.2.0：加载竞态与超时 / 首屏计时器 / 渲染快照 / 失败态 / 加载埋点。
  */
 
 const root = makeFolder('work', '/repo/work')
@@ -50,10 +54,12 @@ interface Harness {
 }
 
 function makeHarness(memento = createMementoStub()): Harness {
-  const output = vscode.window.createOutputChannel('test')
-  const usage = new TaskUsageStore(memento, output)
-  const status = new TaskStatusTracker(output)
-  const provider = new TaskExplorerTreeProvider(usage, status, output)
+  const logger = createLogger(vscode.window.createOutputChannel('test'), {
+    readLevel: () => 'debug',
+  })
+  const usage = new TaskUsageStore(memento, logger)
+  const status = new TaskStatusTracker(logger)
+  const provider = new TaskExplorerTreeProvider(usage, status, logger)
   return { provider, usage, status }
 }
 
@@ -1188,6 +1194,313 @@ describe('TaskExplorerTreeProvider（差分定向刷新，v5.1.5）', () => {
     // 模型换代（重新加载）后才是新节点对象
     await provider.refresh()
     expect(await provider.getChildren(fileNode)).not.toBe(first)
+    provider.dispose()
+  })
+})
+
+describe('TaskExplorerTreeProvider（加载加固，v5.2.0）', () => {
+  function deferredTasks(): { promise: Promise<Task[]>; resolve: (tasks: Task[]) => void } {
+    let resolve!: (tasks: Task[]) => void
+    const promise = new Promise<Task[]>((done) => {
+      resolve = done
+    })
+    return { promise, resolve }
+  }
+
+  function stubSlowFetch(): ReturnType<typeof deferredTasks> {
+    const pending = deferredTasks()
+    vi.spyOn(vscode.tasks, 'fetchTasks').mockImplementation((() => pending.promise) as never)
+    return pending
+  }
+
+  it('在途收尾间隙到达的刷新请求不被吞（循环退出后、inflight 清空前）', async () => {
+    setWorkspace([root], [makeTask({ name: 'build', folder: root })])
+    const { provider } = makeHarness()
+    await roots(provider) // 首屏加载完成：此后加载结束会 fire 整树刷新
+    const fetchSpy = vi.spyOn(vscode.tasks, 'fetchTasks')
+
+    let late: Promise<void> | undefined
+    provider.onDidChangeTreeData(() => {
+      // 两层微任务：落在 drainRefresh 的 while 检查之后、inflight 清空之前
+      late ??= Promise.resolve()
+        .then(() => undefined)
+        .then(() => provider.refresh())
+    })
+
+    await provider.refresh()
+    await late
+    expect(fetchSpy).toHaveBeenCalledTimes(2) // 收尾间隙的请求必须触发一次补刷
+    provider.dispose()
+  })
+
+  it('fetchTasks 超过加载超时上限：置错误态、保留上次结果、晚到结果不覆盖', async () => {
+    vi.useFakeTimers()
+    const build = makeTask({ name: 'build', folder: root })
+    const test = makeTask({ name: 'test', folder: root })
+    setWorkspace([root], [build])
+    const { provider } = makeHarness()
+    await provider.refresh() // 上次成功结果
+
+    const pending = stubSlowFetch()
+    const load = provider.refresh()
+    await vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS)
+    await load
+
+    const groups = await roots(provider)
+    expect(groups[2]?.children[0]).toMatchObject({ kind: 'info', icon: 'error' })
+    expect(groups[2]?.children[1]).toMatchObject({ kind: 'file' }) // 上次结果仍在
+    expect(__stubs.outputLines.join('\n')).toContain('超时')
+
+    pending.resolve([test]) // 被放弃的加载晚到：不得覆盖当前模型
+    await vi.advanceTimersByTimeAsync(0)
+    const after = await roots(provider)
+    const fileNode = after[2]?.children[1] as unknown as { entries: WorkspaceTaskEntry[] }
+    expect(fileNode.entries.map((entry) => entry.label)).toEqual(['build'])
+    provider.dispose()
+  })
+
+  it('并发首屏请求：后发起者不被先完成者清掉计时器（不会永久挂起）', async () => {
+    vi.useFakeTimers()
+    stubSlowFetch() // 全程不 resolve：只有首屏等待上限能把两组 getChildren 放行
+    setWorkspace([root], [])
+    const { provider } = makeHarness()
+
+    const first = roots(provider)
+    await vi.advanceTimersByTimeAsync(50)
+    let secondSettled = false
+    const second = roots(provider).then((nodes) => {
+      secondSettled = true
+      return nodes
+    })
+
+    await vi.advanceTimersByTimeAsync(FIRST_PAINT_WAIT_MS + 50)
+    expect(await first).toHaveLength(3)
+    expect(secondSettled).toBe(true)
+    await second
+    provider.dispose()
+  })
+
+  it('加载埋点：记录触发源 / 条目数 / 结果并写日志', async () => {
+    setWorkspace([root], [makeTask({ name: 'build', folder: root })])
+    const { provider } = makeHarness()
+
+    await provider.refresh('watcher')
+    const [record] = provider.recentLoads()
+    expect(record).toMatchObject({ trigger: 'watcher', outcome: 'ok', count: 1 })
+    expect(typeof record?.durationMs).toBe('number')
+    expect(__stubs.outputLines.join('\n')).toContain('[taskExplorer]')
+
+    await provider.refresh() // 缺省触发源 = 手动
+    expect(provider.recentLoads()[0]?.trigger).toBe('manual')
+    provider.dispose()
+  })
+
+  it('加载失败埋点：outcome=error 且日志含原因', async () => {
+    setWorkspace([root], [])
+    __stubs.fetchTasksError = new Error('boom')
+    const { provider } = makeHarness()
+
+    await provider.refresh('manual')
+    expect(provider.recentLoads()[0]).toMatchObject({ outcome: 'error' })
+    expect(__stubs.outputLines.join('\n')).toContain('boom')
+    provider.dispose()
+  })
+})
+
+describe('TaskExplorerTreeProvider（渲染快照与失败态，v5.2.0）', () => {
+  const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 150))
+
+  function capture(provider: TaskExplorerTreeProvider): TreeFire[] {
+    const fires: TreeFire[] = []
+    provider.onDidChangeTreeData((element) => fires.push(element as TreeFire))
+    return fires
+  }
+
+  async function workspaceTaskNodes(
+    provider: TaskExplorerTreeProvider
+  ): Promise<TaskExplorerNode[]> {
+    const groups = await roots(provider)
+    return (await provider.getChildren(groups[2]?.children[0] as never)) as TaskExplorerNode[]
+  }
+
+  it('getTreeItem 用运行态 / 收藏态快照渲染，不再逐节点扫描', async () => {
+    setWorkspace(
+      [root],
+      [makeTask({ name: 'build', folder: root }), makeTask({ name: 'test', folder: root })]
+    )
+    const { provider, status, usage } = makeHarness()
+    await provider.refresh()
+    const nodes = await workspaceTaskNodes(provider)
+    const runningSpy = vi.spyOn(status, 'isRunning')
+    const favoriteSpy = vi.spyOn(usage, 'isFavorite')
+
+    for (const node of nodes) {
+      provider.getTreeItem(node)
+    }
+    expect(runningSpy).not.toHaveBeenCalled()
+    expect(favoriteSpy).not.toHaveBeenCalled()
+    provider.dispose()
+  })
+
+  it('任务失败：图标 error + description 与 tooltip 含退出码', async () => {
+    const build = makeTask({ name: 'build', folder: root })
+    setWorkspace([root], [build])
+    const { provider } = makeHarness()
+    await provider.refresh()
+    const [node] = await workspaceTaskNodes(provider)
+
+    __fireTaskEndProcess(new FakeTaskExecution(build), 2)
+    await tick()
+
+    const item = provider.getTreeItem(node as never)
+    expect((item.iconPath as vscode.ThemeIcon).id).toBe('error')
+    expect(item.description).toContain('上次失败')
+    expect(item.description).toContain('2')
+    expect((item.tooltip as vscode.MarkdownString).value).toContain('退出码 2')
+    provider.dispose()
+  })
+
+  it('失败态翻转：只刷新该任务节点（不刷新分组）', async () => {
+    const build = makeTask({ name: 'build', folder: root })
+    const test = makeTask({ name: 'test', folder: root })
+    setWorkspace([root], [build, test])
+    const { provider } = makeHarness()
+    await provider.refresh()
+    const nodes = await workspaceTaskNodes(provider)
+    const fires = capture(provider)
+
+    __fireTaskEndProcess(new FakeTaskExecution(build), 1)
+    await tick()
+
+    expect(fires).toHaveLength(1)
+    expect(fires[0]).toBe(nodes[0])
+    provider.dispose()
+  })
+
+  it('再次启动清除失败态；进程零退出后图标与 description 恢复', async () => {
+    const build = makeTask({ name: 'build', folder: root })
+    setWorkspace([root], [build])
+    const { provider } = makeHarness()
+    await provider.refresh()
+    const [node] = await workspaceTaskNodes(provider)
+    const execution = new FakeTaskExecution(build)
+
+    __fireTaskEndProcess(execution, 1)
+    await tick()
+    expect((provider.getTreeItem(node as never).iconPath as vscode.ThemeIcon).id).toBe('error')
+
+    __setTaskExecutions([execution])
+    __fireTaskStart(execution) // 启动即清除失败态
+    await tick()
+    expect((provider.getTreeItem(node as never).iconPath as vscode.ThemeIcon).id).toBe('sync~spin')
+
+    __setTaskExecutions([])
+    __fireTaskEndProcess(execution, 0)
+    await tick()
+    const item = provider.getTreeItem(node as never)
+    expect((item.iconPath as vscode.ThemeIcon).id).toBe('terminal')
+    expect(item.description).toBeUndefined()
+    provider.dispose()
+  })
+})
+
+describe('TaskExplorerTreeProvider（info 节点 id，v5.2.1）', () => {
+  it('info 节点带稳定 id：重复渲染与重复取数都不变', async () => {
+    setWorkspace([root], [])
+    const { provider } = makeHarness()
+    const groups = await roots(provider)
+    const info = groups[0]?.children[0] as never
+    const id = provider.getTreeItem(info).id
+    expect(typeof id).toBe('string')
+    expect(id).toBeTruthy()
+    expect(provider.getTreeItem(info).id).toBe(id)
+    provider.dispose()
+  })
+
+  it('同一分组内的多个 info 节点 id 互不相同', async () => {
+    const memento = createMementoStub({
+      'extStarter.taskExplorer.usage': { version: 2, favorites: 'broken', recent: [] },
+    })
+    setWorkspace([root], [])
+    const { provider } = makeHarness(memento)
+    const groups = await roots(provider)
+    const recent = groups[0] as unknown as { children: { kind: string }[] }
+    const infos = recent.children.filter((node) => node.kind === 'info')
+    const ids = infos.map((node) => provider.getTreeItem(node as never).id)
+    expect(ids.length).toBeGreaterThan(1)
+    expect(new Set(ids).size).toBe(ids.length)
+    provider.dispose()
+  })
+})
+
+describe('TaskExplorerTreeProvider（单次渲染成本，v5.2.1）', () => {
+  const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 150))
+
+  async function workspaceTasks(provider: TaskExplorerTreeProvider): Promise<TaskExplorerNode[]> {
+    const groups = await roots(provider)
+    return (await provider.getChildren(groups[2]?.children[0] as never)) as TaskExplorerNode[]
+  }
+
+  it('任务 tooltip 按渲染状态缓存：状态未变时复用同一对象', async () => {
+    const build = makeTask({ name: 'build', folder: root })
+    setWorkspace([root], [build])
+    const { provider } = makeHarness()
+    await provider.refresh()
+    const [node] = await workspaceTasks(provider)
+
+    const first = provider.getTreeItem(node as never).tooltip
+    expect(first).toBeInstanceOf(vscode.MarkdownString)
+    expect(provider.getTreeItem(node as never).tooltip).toBe(first)
+    provider.dispose()
+  })
+
+  it('运行态变化后 tooltip 必须重建（缓存不掩盖状态变化）', async () => {
+    const build = makeTask({ name: 'build', folder: root })
+    setWorkspace([root], [build])
+    const { provider } = makeHarness()
+    await provider.refresh()
+    const [node] = await workspaceTasks(provider)
+    const idle = provider.getTreeItem(node as never).tooltip
+
+    const execution = new FakeTaskExecution(build)
+    __setTaskExecutions([execution])
+    __fireTaskStart(execution)
+    await tick()
+
+    const running = provider.getTreeItem(node as never).tooltip
+    expect(running).not.toBe(idle)
+    expect((running as vscode.MarkdownString).value).toContain('运行中')
+    provider.dispose()
+  })
+
+  it('收藏态变化后 tooltip 必须重建', async () => {
+    const build = makeTask({ name: 'build', folder: root })
+    setWorkspace([root], [build])
+    const { provider, usage } = makeHarness()
+    await provider.refresh()
+    const [node] = await workspaceTasks(provider)
+    const before = provider.getTreeItem(node as never).tooltip
+
+    usage.addFavorite({ scopeUri: String(root.uri), source: 'Workspace', name: 'build' })
+    await tick()
+
+    const after = provider.getTreeItem(node as never).tooltip
+    expect(after).not.toBe(before)
+    expect((after as vscode.MarkdownString).value).toContain('已收藏')
+    provider.dispose()
+  })
+
+  it('file 节点的 tasks.json URI 复用同一对象（不每次 joinPath）', async () => {
+    const build = makeTask({ name: 'build', folder: root })
+    setWorkspace([root], [build])
+    const { provider } = makeHarness()
+    await provider.refresh()
+    const groups = await roots(provider)
+    const file = groups[2]?.children[0] as never
+
+    const first = provider.getTreeItem(file).resourceUri
+    expect(first).toBeDefined()
+    expect(provider.getTreeItem(file).resourceUri).toBe(first)
     provider.dispose()
   })
 })

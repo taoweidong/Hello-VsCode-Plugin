@@ -262,3 +262,136 @@ describe('命令序列展示（v5.1.0）', () => {
     expect(provider.getTreeItem(nodes[0]!).description).toBe('ls')
   })
 })
+
+describe('QuickCommandsTreeProvider（节点身份与 TreeItem.id，v5.2.1）', () => {
+  type GroupNode = Extract<QuickCommandTreeNode, { kind: 'group' }>
+
+  it('根分组节点与子命令节点重复取数引用稳定', async () => {
+    const provider = await loaded({
+      groups: [{ id: 'g1', name: 'git' }],
+      commands: [{ id: 'c1', name: 'st', command: 'git status', groupId: 'g1' }],
+    })
+    const firstRoot = await provider.getChildren()
+    const secondRoot = await provider.getChildren()
+    expect(secondRoot[0]).toBe(firstRoot[0])
+
+    const firstChildren = await provider.getChildren(firstRoot[0]!)
+    const secondChildren = await provider.getChildren(secondRoot[0]!)
+    expect(secondChildren[0]).toBe(firstChildren[0])
+  })
+
+  it('其他分组增删命令后，本分组节点对象仍复用且 children 已更新', async () => {
+    const { service, provider } = makeHost({
+      groups: [
+        { id: 'g1', name: 'git' },
+        { id: 'g2', name: '构建' },
+      ],
+      commands: [{ id: 'c1', name: 'st', command: 'git status', groupId: 'g1' }],
+    })
+    await service.load()
+    const before = (await provider.getChildren()) as GroupNode[]
+    const gitBefore = before.find((node) => node.group?.id === 'g1')!
+
+    await service.addCommand({ command: 'npm run build', groupId: 'g2' })
+
+    const after = (await provider.getChildren()) as GroupNode[]
+    const gitAfter = after.find((node) => node.group?.id === 'g1')!
+    expect(gitAfter).toBe(gitBefore) // 未受影响的分组：节点对象复用
+    const build = after.find((node) => node.group?.id === 'g2')!
+    expect(build.children).toHaveLength(1) // 受影响的分组：children 已就地更新
+  })
+
+  it('TreeItem.id：分组 / 命令 / info 均非空且兄弟间唯一', async () => {
+    const provider = await loaded({
+      groups: [{ id: 'g1', name: 'git' }],
+      commands: [
+        { id: 'c1', name: 'st', command: 'git status', groupId: 'g1' },
+        { id: 'c2', name: 'ls', command: 'ls', groupId: null },
+      ],
+    })
+    const rootNodes = await provider.getChildren()
+    const rootIds = rootNodes.map((node) => provider.getTreeItem(node).id)
+    expect(rootIds.every((id) => typeof id === 'string' && id.length > 0)).toBe(true)
+    expect(new Set(rootIds).size).toBe(rootNodes.length)
+
+    for (const groupNode of rootNodes) {
+      const children = await provider.getChildren(groupNode)
+      const childIds = children.map((node) => provider.getTreeItem(node).id)
+      expect(new Set(childIds).size).toBe(children.length)
+    }
+
+    const empty = await loaded()
+    const infoNode = (await empty.getChildren())[0]!
+    expect(empty.getTreeItem(infoNode).id).toBeTruthy()
+  })
+
+  it('命令改名后 TreeItem.id 不变（选中态不丢）', async () => {
+    const { service, provider } = makeHost({
+      commands: [{ id: 'c1', name: 'old', command: 'ls', groupId: null }],
+    })
+    await service.load()
+    const before = (await provider.getChildren(groupNodeOf(await provider.getChildren())))[0]!
+    const idBefore = provider.getTreeItem(before).id
+    await service.renameCommand('c1', 'new')
+    const after = (await provider.getChildren(groupNodeOf(await provider.getChildren())))[0]!
+    expect(provider.getTreeItem(after).id).toBe(idBefore)
+  })
+})
+
+/** 取根节点里的未分组节点（单命令场景下根只有一个分组）。 */
+function groupNodeOf(nodes: QuickCommandTreeNode[]): QuickCommandTreeNode {
+  return nodes[0]!
+}
+
+describe('QuickCommandsTreeProvider（按需 / 定向刷新，v5.2.1）', () => {
+  type GroupNode = Extract<QuickCommandTreeNode, { kind: 'group' }>
+
+  it('重命名命令 → 只刷新所属分组节点，不整树刷新', async () => {
+    const { service, provider } = makeHost({
+      groups: [
+        { id: 'g1', name: 'git' },
+        { id: 'g2', name: '构建' },
+      ],
+      commands: [{ id: 'c1', name: 'st', command: 'git status', groupId: 'g1' }],
+    })
+    await service.load()
+    const roots = (await provider.getChildren()) as GroupNode[]
+    const git = roots.find((node) => node.group?.id === 'g1')!
+    const payloads: unknown[] = []
+    provider.onDidChangeTreeData((event) => payloads.push(event))
+
+    await service.renameCommand('c1', 'status')
+
+    expect(payloads).toEqual([git])
+  })
+
+  it('执行计数变化 → 只刷新所属分组节点', async () => {
+    const { service, provider } = makeHost({
+      groups: [{ id: 'g1', name: 'git' }],
+      commands: [{ id: 'c1', name: 'st', command: 'git status', groupId: 'g1' }],
+    })
+    await service.load()
+    const roots = (await provider.getChildren()) as GroupNode[]
+    const payloads: unknown[] = []
+    provider.onDidChangeTreeData((event) => payloads.push(event))
+
+    await service.recordExecution('c1')
+
+    expect(payloads).toEqual([roots[0]])
+  })
+
+  it('新增分组 → 整树刷新（根节点集合变化）', async () => {
+    const { service, provider } = makeHost({
+      groups: [{ id: 'g1', name: 'git' }],
+      commands: [{ id: 'c1', name: 'st', command: 'git status', groupId: 'g1' }],
+    })
+    await service.load()
+    await provider.getChildren()
+    const payloads: unknown[] = []
+    provider.onDidChangeTreeData((event) => payloads.push(event))
+
+    await service.createGroup('构建')
+
+    expect(payloads).toEqual([undefined])
+  })
+})

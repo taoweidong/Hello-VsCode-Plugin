@@ -238,3 +238,121 @@ describe('TaskManagerTreeProvider：并发单飞', () => {
     await third
   })
 })
+
+describe('TaskManagerTreeProvider（节点身份与 TreeItem.id，v5.2.1）', () => {
+  type TaskNode = { kind: 'task'; task: TaskItem }
+
+  it('数据未变的连续两次 refresh：节点对象引用稳定', async () => {
+    await api.create({ name: '任务甲', branch: 'main', buildType: 'full' })
+    await provider.refresh()
+    const first = await provider.getChildren()
+    await provider.refresh()
+    const second = await provider.getChildren()
+    expect(second[0]).toBe(first[0])
+  })
+
+  it('任务字段变化后节点对象仍复用并就地更新', async () => {
+    const task = makeTask({ status: 'running', progress: 10 })
+    vi.spyOn(api, 'query').mockResolvedValue({ items: [task], total: 1, page: 1, pageSize: 100 })
+    await provider.refresh()
+    const before = (await provider.getChildren())[0] as TaskNode
+
+    vi.spyOn(api, 'query').mockResolvedValue({
+      items: [{ ...task, progress: 60 }],
+      total: 1,
+      page: 1,
+      pageSize: 100,
+    })
+    await provider.refresh()
+    const after = (await provider.getChildren())[0] as TaskNode
+
+    expect(after).toBe(before)
+    expect(after.task.progress).toBe(60)
+    expect(provider.getTreeItem(after).description).toContain('60%')
+  })
+
+  it('TreeItem.id 来自 task.id：兄弟唯一', async () => {
+    await api.create({ name: '任务甲', branch: 'main', buildType: 'full' })
+    await api.create({ name: '任务乙', branch: 'main', buildType: 'full' })
+    await provider.refresh()
+    const nodes = await provider.getChildren()
+    const ids = nodes.map((node) => provider.getTreeItem(node).id)
+    expect(ids.every((id) => typeof id === 'string' && id.length > 0)).toBe(true)
+    expect(new Set(ids).size).toBe(nodes.length)
+  })
+
+  it('info 占位节点也带 id', async () => {
+    const loading = await provider.getChildren()
+    expect(provider.getTreeItem(loading[0]!).id).toBeTruthy()
+    await provider.refresh()
+    const empty = await provider.getChildren()
+    expect(provider.getTreeItem(empty[0]!).id).toBeTruthy()
+  })
+})
+
+describe('TaskManagerTreeProvider（按需 / 定向刷新，v5.2.1）', () => {
+  type TaskNode = { kind: 'task'; task: TaskItem }
+
+  it('轮询拉取数据未变 → 不触发刷新事件（3s 轮询不再整树重建）', async () => {
+    await api.create({ name: '任务甲', branch: 'main', buildType: 'full' })
+    await provider.refresh()
+    await provider.getChildren() // 取数即建立基线
+    const listener = vi.fn()
+    provider.onDidChangeTreeData(listener)
+
+    await provider.refresh()
+
+    expect(listener).not.toHaveBeenCalled()
+  })
+
+  it('单个任务进度变化 → 只定向刷新该节点', async () => {
+    const first = makeTask({ id: 'task-1', status: 'running', progress: 10 })
+    const second = makeTask({ id: 'task-2', name: '任务乙', status: 'queued', progress: 0 })
+    vi.spyOn(api, 'query').mockResolvedValue({
+      items: [first, second],
+      total: 2,
+      page: 1,
+      pageSize: 100,
+    })
+    await provider.refresh()
+    const nodes = (await provider.getChildren()) as TaskNode[]
+    const listener = vi.fn()
+    provider.onDidChangeTreeData(listener)
+
+    vi.spyOn(api, 'query').mockResolvedValue({
+      items: [first, { ...second, status: 'running', progress: 40 }],
+      total: 2,
+      page: 1,
+      pageSize: 100,
+    })
+    await provider.refresh()
+
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(listener).toHaveBeenCalledWith(nodes[1])
+  })
+
+  it('任务条数变化 → 整树刷新', async () => {
+    const task = makeTask({ id: 'task-1' })
+    vi.spyOn(api, 'query').mockResolvedValue({
+      items: [task],
+      total: 1,
+      page: 1,
+      pageSize: 100,
+    })
+    await provider.refresh()
+    await provider.getChildren()
+    const listener = vi.fn()
+    provider.onDidChangeTreeData(listener)
+
+    vi.spyOn(api, 'query').mockResolvedValue({
+      items: [task, makeTask({ id: 'task-2', name: '任务乙' })],
+      total: 2,
+      page: 1,
+      pageSize: 100,
+    })
+    await provider.refresh()
+
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(listener).toHaveBeenCalledWith(undefined)
+  })
+})

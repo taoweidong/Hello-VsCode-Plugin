@@ -2,7 +2,7 @@
   "name": "hello-vscode-plugin",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "5.1.5",
+  "version": "5.2.1",
   "publisher": "your-publisher",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -84,6 +84,12 @@
       {
         "command": "extStarter.showEnvironmentOutput",
         "title": "%command.showEnvironmentOutput.title%",
+        "category": "%command.category%",
+        "icon": "$(output)"
+      },
+      {
+        "command": "extStarter.showDiagnostics",
+        "title": "%command.showDiagnostics.title%",
         "category": "%command.category%",
         "icon": "$(output)"
       },
@@ -769,6 +775,18 @@
           "type": "boolean",
           "default": true,
           "description": "%configuration.quickCommandReuseTerminal.description%"
+        },
+        "extStarter.logLevel": {
+          "type": "string",
+          "default": "info",
+          "enum": [
+            "off",
+            "error",
+            "warn",
+            "info",
+            "debug"
+          ],
+          "description": "%configuration.logLevel.description%"
         }
       }
     }

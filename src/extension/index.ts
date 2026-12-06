@@ -34,6 +34,7 @@ import { ENVIRONMENT_TASK_ID, recheckProbeByLabel } from './tasks/environmentTas
 import { TaskRunner } from './tasks/taskRunner'
 import { TASKS } from './tasks/taskRegistry'
 import { reasonOf } from './services/errors'
+import { createLogger, type LogLevel } from './services/logger'
 import { WebviewController, type WebviewControllerDeps } from '../webview/host/webviewController'
 import type { WebviewPageId } from '../webview/pages'
 
@@ -53,6 +54,12 @@ import type { WebviewPageId } from '../webview/pages'
 export function activate(context: vscode.ExtensionContext): void {
   const outputChannel = vscode.window.createOutputChannel('Hello VSCode Plugin')
   context.subscriptions.push(outputChannel)
+  // v5.2.0：统一日志（级别 / 格式 / 脱敏 / 环形缓冲）。尚未迁移的模块继续注入
+  // 原始 outputChannel（logger.channel 即它），迁移一个模块收口一个。
+  const logger = createLogger(outputChannel, {
+    readLevel: () =>
+      vscode.workspace.getConfiguration(CONFIG.section).get<LogLevel>(CONFIG.logLevel, 'info'),
+  })
 
   // 15 方案（v3.6）：无工作区收藏数据从 globalState 一次性迁移到 globalStorage 明文 JSON
   // （与有无工作区无关地无条件执行，幂等；写成功才清旧键，失败保留旧数据如实上报）
@@ -158,7 +165,7 @@ export function activate(context: vscode.ExtensionContext): void {
   void drafts.load()
 
   // ---------- 任务管理器（v2.3：仅工作区 .vscode/tasks.json 任务，10 方案） ----------
-  const taskExplorer = new TaskExplorerController(context.workspaceState, outputChannel)
+  const taskExplorer = new TaskExplorerController(context.workspaceState, logger)
   context.subscriptions.push(taskExplorer)
   registerTreeView(context, outputChannel, VIEW.taskExplorerViewId, taskExplorer.treeProvider, {
     showCollapseAll: true,
@@ -206,6 +213,8 @@ export function activate(context: vscode.ExtensionContext): void {
   registerCommands(context, {
     taskRunner,
     outputChannel,
+    logger,
+    extensionVersion: String(context.extension?.packageJSON?.version ?? 'unknown'),
     initService,
     openTaskManager: () => TaskManagerPanel.createOrShow(taskManagerServices),
     refreshTaskManager: () => void taskManagerProvider.refresh(),

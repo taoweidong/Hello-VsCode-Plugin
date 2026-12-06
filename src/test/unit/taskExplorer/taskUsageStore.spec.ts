@@ -2,18 +2,19 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import * as vscode from 'vscode'
 import { TaskUsageStore } from '../../../extension/features/taskExplorer/taskUsageStore'
 import { taskKeyFromRef, type TaskRef } from '../../../extension/features/taskExplorer/taskSource'
+import { createLogger } from '../../../extension/services/logger'
 import { createMementoStub, __resetStubs, __stubs } from '../stubs/vscode'
 
 /**
  * 最近运行 / 收藏持久化（10 方案 §6.4，§11.2 taskUsageStore.spec.ts 用例 ①-⑭）。
- * 构造注入 createMementoStub + 输出通道桩，无需真实 ExtensionContext。
+ * 构造注入 createMementoStub + logger（v5.2.0），无需真实 ExtensionContext。
  */
 
 const refA: TaskRef = { scopeUri: 'file:///repo', source: 'Workspace', name: 'build' }
 const refB: TaskRef = { scopeUri: 'file:///repo', source: 'Workspace', name: 'test' }
 
 function makeOutput() {
-  return vscode.window.createOutputChannel('test')
+  return createLogger(vscode.window.createOutputChannel('test'), { readLevel: () => 'debug' })
 }
 
 /** update 可注入抛错的 memento（createMementoStub 的升级包装） */

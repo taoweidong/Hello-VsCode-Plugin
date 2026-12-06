@@ -399,8 +399,9 @@ export function __resetStubs(options?: { keepWorkspaceFolders?: boolean }): void
   __stubs.fileWatchers = []
   __stubs.terminals = []
   __stubs.activeTerminal = undefined
-  taskStartEmitter = new EventEmitter<FakeTaskExecution>()
-  taskEndEmitter = new EventEmitter<FakeTaskExecution>()
+  taskStartEmitter = new EventEmitter<FakeTaskEvent>()
+  taskEndEmitter = new EventEmitter<FakeTaskEvent>()
+  taskProcessEndEmitter = new EventEmitter<FakeTaskProcessEndEvent>()
 }
 
 /** 写入配置（等价于用户设置）。 */
@@ -696,8 +697,15 @@ export const workspace = {
       .sort((a, b) => b.uri.fsPath.length - a.uri.fsPath.length)[0],
   findFiles: async (): Promise<Uri[]> => [],
   /** 假文本文档：内容经 __setDocument 注入；未注入的 uri 视为文件不存在（FileNotFound） */
-  openTextDocument: async (target: Uri | string): Promise<unknown> => {
-    const uri = typeof target === 'string' ? Uri.parse(target) : target
+  openTextDocument: async (target: Uri | string | { content?: string; language?: string }) => {
+    // 未保存文档（{ content, language }）：诊断报告等临时内容，不落盘
+    if (typeof target === 'object' && target !== null && 'content' in target) {
+      __record('openTextDocument', { untitled: true, language: target.language })
+      const content = target.content ?? ''
+      const document = createFakeTextDocument(Uri.parse('untitled:untitled-1'), content)
+      return { ...document, languageId: target.language ?? 'plaintext' }
+    }
+    const uri = typeof target === 'string' ? Uri.parse(target) : (target as Uri)
     __record('openTextDocument', uri.toString())
     const content = __stubs.documents.get(uri.toString())
     if (content === undefined) {
@@ -874,8 +882,17 @@ export class FakeTaskExecution {
   constructor(readonly task: Task) {}
 }
 
-let taskStartEmitter = new EventEmitter<FakeTaskExecution>()
-let taskEndEmitter = new EventEmitter<FakeTaskExecution>()
+/** 任务事件载荷（对齐真实 API：TaskStartEvent / TaskEndEvent / TaskProcessEndEvent） */
+export interface FakeTaskEvent {
+  readonly execution: FakeTaskExecution
+}
+export interface FakeTaskProcessEndEvent extends FakeTaskEvent {
+  readonly exitCode: number | undefined
+}
+
+let taskStartEmitter = new EventEmitter<FakeTaskEvent>()
+let taskEndEmitter = new EventEmitter<FakeTaskEvent>()
+let taskProcessEndEmitter = new EventEmitter<FakeTaskProcessEndEvent>()
 
 export const tasks = {
   fetchTasks: async (): Promise<Task[]> => {
@@ -898,10 +915,13 @@ export const tasks = {
   get taskExecutions(): readonly FakeTaskExecution[] {
     return __stubs.taskExecutions
   },
-  onDidStartTask: (listener: (e: FakeTaskExecution) => unknown): Disposable =>
+  onDidStartTask: (listener: (e: FakeTaskEvent) => unknown): Disposable =>
     taskStartEmitter.event(listener),
-  onDidEndTask: (listener: (e: FakeTaskExecution) => unknown): Disposable =>
+  onDidEndTask: (listener: (e: FakeTaskEvent) => unknown): Disposable =>
     taskEndEmitter.event(listener),
+  /** 进程结束事件（v5.2.0 失败检测：exitCode undefined = 被终止） */
+  onDidEndTaskProcess: (listener: (e: FakeTaskProcessEndEvent) => unknown): Disposable =>
+    taskProcessEndEmitter.event(listener),
 }
 
 /** 测试入口：注入 fetchTasks 结果（工作区 .vscode/tasks.json 任务）。 */
@@ -916,12 +936,17 @@ export function __setTaskExecutions(list: FakeTaskExecution[]): void {
 
 /** 测试入口：触发开始事件（去抖后应只发一次变更）。 */
 export function __fireTaskStart(execution: FakeTaskExecution): void {
-  taskStartEmitter.fire(execution)
+  taskStartEmitter.fire({ execution })
 }
 
 /** 测试入口：触发结束事件。 */
 export function __fireTaskEnd(execution: FakeTaskExecution): void {
-  taskEndEmitter.fire(execution)
+  taskEndEmitter.fire({ execution })
+}
+
+/** 测试入口：触发进程结束事件（exitCode 传 undefined 模拟任务被终止）。 */
+export function __fireTaskEndProcess(execution: FakeTaskExecution, exitCode?: number): void {
+  taskProcessEndEmitter.fire({ execution, exitCode })
 }
 
 export class ThemeIcon {

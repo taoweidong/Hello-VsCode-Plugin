@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as vscode from 'vscode'
 import { TaskExplorerController } from '../../../extension/features/taskExplorer/taskExplorerController'
 import type { WorkspaceTaskEntry } from '../../../extension/features/taskExplorer/taskSource'
+import { createLogger } from '../../../extension/services/logger'
 import {
   __fireWorkspaceFoldersChanged,
   __fireWorkspaceTrustGranted,
@@ -24,7 +25,10 @@ import { makeFolder, makeTask, setWorkspace } from './support/fakeWorkspaceTask'
 const root = makeFolder('work', '/repo/work')
 
 function makeController(memento = createMementoStub()): TaskExplorerController {
-  return new TaskExplorerController(memento, vscode.window.createOutputChannel('test'))
+  return new TaskExplorerController(
+    memento,
+    createLogger(vscode.window.createOutputChannel('test'), { readLevel: () => 'debug' })
+  )
 }
 
 function lastRecord(kind: string): { args: unknown[] } | undefined {
@@ -114,6 +118,31 @@ describe('TaskExplorerController（刷新编排）', () => {
     __fireWorkspaceTrustGranted()
     await vi.advanceTimersByTimeAsync(600)
     expect(recordsOf('fetchTasks')).toBe(0)
+  })
+
+  it('刷新触发源写入加载埋点（watcher / workspace / trust / manual）', async () => {
+    setWorkspace([root], [])
+    const controller = makeController()
+    const latestTrigger = (): string | undefined =>
+      controller.treeProvider.recentLoads()[0]?.trigger
+
+    const watcher = __stubs.fileWatchers.at(-1)!
+    watcher.__fireChange()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(latestTrigger()).toBe('watcher')
+
+    __fireWorkspaceFoldersChanged()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(latestTrigger()).toBe('workspace')
+
+    __fireWorkspaceTrustGranted()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(latestTrigger()).toBe('trust')
+
+    controller.refresh()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(latestTrigger()).toBe('manual')
+    controller.dispose()
   })
 })
 

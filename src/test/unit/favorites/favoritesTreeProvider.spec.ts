@@ -9,7 +9,10 @@ import type {
   IFavoritesStore,
 } from '../../../extension/features/favorites/favoritesService'
 import { FavoritesService } from '../../../extension/features/favorites/favoritesService'
-import { FavoritesTreeProvider } from '../../../extension/features/favorites/favoritesTreeProvider'
+import {
+  FavoritesTreeProvider,
+  type FavoriteTreeNode,
+} from '../../../extension/features/favorites/favoritesTreeProvider'
 import { __resetStubs, TreeItemCollapsibleState } from '../stubs/vscode'
 
 /**
@@ -36,6 +39,20 @@ async function makeRealFile(): Promise<vscode.Uri> {
   const abs = nodePath.join(dir, 'index.html')
   await nodeFs.promises.writeFile(abs, '<html></html>')
   return vscode.Uri.file(abs)
+}
+
+/** 每次 load/save 深拷贝：模拟真实 JSON 存储——重读后条目对象全部换身。 */
+function makeCloningStore(initial: FavoriteItem[] = []): IFavoritesStore {
+  let items = initial
+  return {
+    async load() {
+      return JSON.parse(JSON.stringify(items)) as FavoriteItem[]
+    },
+    async save(next) {
+      items = JSON.parse(JSON.stringify(next)) as FavoriteItem[]
+    },
+    dataFileUri: () => vscode.Uri.file('/memory/favorites.json'),
+  }
 }
 
 beforeEach(() => {
@@ -99,5 +116,94 @@ describe('FavoritesTreeProvider（收藏夹树视图）', () => {
     } else {
       throw new Error('应渲染 info 节点')
     }
+  })
+})
+
+describe('FavoritesTreeProvider（节点身份与 TreeItem.id，v5.2.1）', () => {
+  type FavoriteNode = Extract<FavoriteTreeNode, { kind: 'favorite' }>
+
+  it('重复 getChildren 返回同一节点对象（元素身份稳定，定向刷新才能命中）', async () => {
+    const service = new FavoritesService(makeMemoryStore())
+    await service.add([await makeRealFile()])
+    const provider = new FavoritesTreeProvider(service)
+    const first = await provider.getChildren()
+    const second = await provider.getChildren()
+    expect(second[0]).toBe(first[0])
+  })
+
+  it('存储重读导致条目对象换身后，节点对象仍复用并就地更新', async () => {
+    const service = new FavoritesService(makeCloningStore())
+    await service.add([await makeRealFile()], '首页')
+    const provider = new FavoritesTreeProvider(service)
+    const before = (await provider.getChildren())[0] as FavoriteNode
+    await service.rename(before.item.id, '新首页')
+    const after = (await provider.getChildren())[0] as FavoriteNode
+    expect(after).toBe(before)
+    expect(after.item.name).toBe('新首页')
+  })
+
+  it('TreeItem.id 来自条目 id：兄弟唯一、改名不变', async () => {
+    const service = new FavoritesService(makeMemoryStore())
+    await service.add([await makeRealFile(), await makeRealFile()])
+    const provider = new FavoritesTreeProvider(service)
+    const nodes = (await provider.getChildren()) as FavoriteNode[]
+    const ids = nodes.map((node) => provider.getTreeItem(node).id)
+    expect(ids.every((id) => typeof id === 'string' && id.length > 0)).toBe(true)
+    expect(new Set(ids).size).toBe(nodes.length)
+
+    await service.rename(nodes[0]!.item.id, '改名')
+    const renamed = (await provider.getChildren())[0] as FavoriteNode
+    expect(provider.getTreeItem(renamed).id).toBe(ids[0])
+  })
+
+  it('info 占位节点也带 id，且重复取数保持不变', async () => {
+    const provider = new FavoritesTreeProvider(new FavoritesService(makeMemoryStore()))
+    const first = await provider.getChildren()
+    const second = await provider.getChildren()
+    const id = provider.getTreeItem(first[0]!).id
+    expect(typeof id).toBe('string')
+    expect(id).toBeTruthy()
+    expect(provider.getTreeItem(second[0]!).id).toBe(id)
+  })
+})
+
+describe('FavoritesTreeProvider（按需 / 定向刷新，v5.2.1）', () => {
+  type FavoriteNode = Extract<FavoriteTreeNode, { kind: 'favorite' }>
+
+  it('改名只定向刷新该节点，不整树刷新', async () => {
+    const service = new FavoritesService(makeMemoryStore())
+    await service.add([await makeRealFile(), await makeRealFile()])
+    const provider = new FavoritesTreeProvider(service)
+    const nodes = (await provider.getChildren()) as FavoriteNode[] // 取数即建立基线
+    const payloads: unknown[] = []
+    provider.onDidChangeTreeData((event) => payloads.push(event))
+
+    await service.rename(nodes[0]!.item.id, '改名')
+
+    expect(payloads).toEqual([nodes[0]])
+  })
+
+  it('新增条目 → 整树刷新（根节点集合变化）', async () => {
+    const service = new FavoritesService(makeMemoryStore())
+    await service.add([await makeRealFile()])
+    const provider = new FavoritesTreeProvider(service)
+    await provider.getChildren()
+    const payloads: unknown[] = []
+    provider.onDidChangeTreeData((event) => payloads.push(event))
+
+    await service.add([await makeRealFile()])
+
+    expect(payloads).toEqual([undefined])
+  })
+
+  it('视图尚未取数时的首次变更 → 整树刷新（不漏刷）', async () => {
+    const service = new FavoritesService(makeMemoryStore())
+    const provider = new FavoritesTreeProvider(service)
+    const payloads: unknown[] = []
+    provider.onDidChangeTreeData((event) => payloads.push(event))
+
+    await service.add([await makeRealFile()])
+
+    expect(payloads).toEqual([undefined])
   })
 })

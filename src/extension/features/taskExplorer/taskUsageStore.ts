@@ -1,5 +1,7 @@
 import * as vscode from 'vscode'
 import { STORAGE } from '../../constants'
+import { reasonOf } from '../../services/errors'
+import type { Logger, ScopedLogger } from '../../services/logger'
 import { taskKeyFromRef, type RecentTaskRef, type TaskRef, type TaskUsage } from './taskSource'
 
 /**
@@ -8,9 +10,9 @@ import { taskKeyFromRef, type RecentTaskRef, type TaskRef, type TaskUsage } from
  * - 只存任务身份 `TaskRef` 到 `workspaceState`（按工作区隔离、跨窗口恢复），
  *   不存 Task 对象、不复制输出；恢复时按 key 重新匹配，匹配不到的收藏
  *   隐藏但保留、最近运行由上限自然淘汰（显示层负责，见树 provider）。
- * - 只接受 `version === 1`：任一元素结构非法 → 丢弃该条并写输出通道；
- *   整体结构非法 / 版本不符 → 重置为空结构（不动 memento 里的其他键）。
- * - 全部写操作即时 `memento.update`；写失败捕获、写输出通道并继续以内存
+ * - 只接受 `version === 1`：任一元素结构非法 → 丢弃该条并写日志（只记键名，
+ *   不 dump 原始值）；整体结构非法 / 版本不符 → 重置为空结构（不动 memento 里的其他键）。
+ * - 全部写操作即时 `memento.update`；写失败捕获、写日志并继续以内存
  *   状态提供 UI（下次激活回退到磁盘值）。
  */
 
@@ -19,6 +21,11 @@ const RECENT_LIMIT = 20
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0
+}
+
+/** 非法记录只记键名（不 dump 原始值：可能含工作区路径等用户数据） */
+function keysOf(value: unknown): string[] {
+  return typeof value === 'object' && value !== null ? Object.keys(value) : []
 }
 
 function parseTaskRef(value: unknown): TaskRef | undefined {
@@ -58,12 +65,15 @@ export class TaskUsageStore implements vscode.Disposable {
   private readonly _onDidChange = new vscode.EventEmitter<void>()
   readonly onDidChange = this._onDidChange.event
 
+  private readonly log: ScopedLogger
+
   constructor(
     private readonly memento: vscode.Memento,
-    private readonly output: vscode.OutputChannel,
+    logger: Logger,
     storageKey: string = STORAGE.taskExplorerUsageKey
   ) {
     this.storageKey = storageKey
+    this.log = logger.child('taskExplorer')
     this.load()
   }
 
@@ -87,9 +97,7 @@ export class TaskUsageStore implements vscode.Disposable {
       !Array.isArray((raw as TaskUsage).favorites) ||
       !Array.isArray((raw as TaskUsage).recent)
     ) {
-      this.output.appendLine(
-        '[taskExplorer] 最近运行/收藏数据结构非法或版本不符，已重置为空（其他存储数据不受影响）。'
-      )
+      this.log.warn('最近运行/收藏数据结构非法或版本不符，已重置为空（其他存储数据不受影响）。')
       this.reset = true
       this.persist()
       return
@@ -98,9 +106,7 @@ export class TaskUsageStore implements vscode.Disposable {
     for (const item of raw.favorites) {
       const ref = parseTaskRef(item)
       if (!ref) {
-        this.output.appendLine(
-          `[taskExplorer] 收藏记录结构非法，已丢弃该条：${JSON.stringify(item)}`
-        )
+        this.log.warn('收藏记录结构非法，已丢弃该条', { keys: keysOf(item) })
         continue
       }
       const key = taskKeyFromRef(ref)
@@ -113,9 +119,7 @@ export class TaskUsageStore implements vscode.Disposable {
     for (const item of raw.recent) {
       const ref = parseRecentTaskRef(item)
       if (!ref) {
-        this.output.appendLine(
-          `[taskExplorer] 最近运行记录结构非法，已丢弃该条：${JSON.stringify(item)}`
-        )
+        this.log.warn('最近运行记录结构非法，已丢弃该条', { keys: keysOf(item) })
         continue
       }
       const key = taskKeyFromRef(ref)
@@ -140,7 +144,7 @@ export class TaskUsageStore implements vscode.Disposable {
       .then(() => this.memento.update(this.storageKey, usage))
       .catch((err: unknown) => {
         // 写失败不阻断 UI：内存状态继续生效，下次激活回退到磁盘值（10 方案 §6.4）
-        this.output.appendLine(`[taskExplorer] 最近运行/收藏写入失败：${String(err)}`)
+        this.log.error(`最近运行/收藏写入失败：${reasonOf(err)}`)
       })
   }
 

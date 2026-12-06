@@ -1,6 +1,8 @@
 import * as vscode from 'vscode'
 import { COMMAND } from '../../constants'
 import { reasonOf } from '../../services/errors'
+import { TreeNodeCache } from '../../services/treeNodeCache'
+import { TreeRefreshPlanner } from '../../services/treeRefresh'
 import type { TaskApiClient, TaskItem } from './taskApiClient'
 
 /**
@@ -12,10 +14,37 @@ import type { TaskApiClient, TaskItem } from './taskApiClient'
  * - 单击任务条目打开任务管理弹框（TreeItem.command 路由 openTaskManager）；
  * - 空态 / 拉取失败以 info 节点呈现（错误保留旧数据不清空）；
  * - 首次拉取落定前显示加载占位：视图先于首拉来取数时不会闪一下「暂无任务」。
+ * - v5.2.1：节点对象按任务 id 复用 + TreeItem.id 稳定——轮询刷新不再丢选中态。
  */
 
 export type TaskTreeNode =
   { kind: 'task'; task: TaskItem } | { kind: 'info'; text: string; icon: string }
+
+const NODE_KEY = {
+  task: (task: TaskItem): string => `task-manager-task:${task.id}`,
+  info: (icon: string): string => `task-manager-info:${icon}`,
+}
+
+const nodeKey = (node: TaskTreeNode): string =>
+  node.kind === 'info' ? NODE_KEY.info(node.icon) : NODE_KEY.task(node.task)
+
+/** 渲染签名：覆盖 getTreeItem 消费的全部字段。 */
+const nodeSignature = (node: TaskTreeNode): string =>
+  node.kind === 'info'
+    ? `info\u0000${node.icon}\u0000${node.text}`
+    : [
+        'task',
+        node.task.id,
+        node.task.name,
+        node.task.branch,
+        node.task.buildType,
+        node.task.status,
+        node.task.progress,
+        node.task.message ?? '',
+        node.task.notes ?? '',
+        node.task.createdAt,
+        node.task.finishedAt ?? '',
+      ].join('\u0000')
 
 const STATUS_ICONS: Record<TaskItem['status'], string> = {
   queued: 'clock',
@@ -50,8 +79,12 @@ export class TaskManagerTreeProvider
   private pollTimer: ReturnType<typeof setInterval> | undefined
   /** 进行中的拉取（单飞：树轮询 / 页面轮询 / 手动刷新并发时复用同一请求）。 */
   private inflight: Promise<void> | undefined
+  private readonly nodeCache = new TreeNodeCache<TaskTreeNode>()
+  private readonly planner = new TreeRefreshPlanner<TaskTreeNode>()
 
-  private readonly _onDidChangeTreeData = new vscode.EventEmitter<TaskTreeNode | undefined | void>()
+  private readonly _onDidChangeTreeData = new vscode.EventEmitter<
+    TaskTreeNode | TaskTreeNode[] | undefined | void
+  >()
   readonly onDidChangeTreeData = this._onDidChangeTreeData.event
 
   constructor(private readonly api: TaskApiClient) {}
@@ -91,13 +124,17 @@ export class TaskManagerTreeProvider
       this.loadError = reasonOf(err)
     }
     this.loaded = true
-    this._onDidChangeTreeData.fire()
+    // 轮询拉到相同数据时不 fire：3s 轮询不再整树重建（基线由 getChildren 建立）
+    this.planner.apply(this.rootNodes(), nodeKey, nodeSignature, (payload) =>
+      this._onDidChangeTreeData.fire(payload)
+    )
   }
 
   getTreeItem(node: TaskTreeNode): vscode.TreeItem {
     if (node.kind === 'info') {
       const info = new vscode.TreeItem(node.text, vscode.TreeItemCollapsibleState.None)
       info.iconPath = new vscode.ThemeIcon(node.icon)
+      info.id = NODE_KEY.info(node.icon)
       return info
     }
     const task = node.task
@@ -108,6 +145,7 @@ export class TaskManagerTreeProvider
         ? `${statusLabel} ${task.progress}% · ${BUILD_TYPE_LABEL[task.buildType]}`
         : `${statusLabel} · ${BUILD_TYPE_LABEL[task.buildType]}`
     item.iconPath = new vscode.ThemeIcon(STATUS_ICONS[task.status])
+    item.id = NODE_KEY.task(task)
     // 单击任务打开任务管理弹框（带参路由同一命令，无新增命令；
     // 条目无右键菜单，故不设 contextValue——第五轮清理：移除无引用的死配置）
     item.command = { command: COMMAND.openTaskManager, title: '在控制台查看', arguments: [] }
@@ -128,17 +166,45 @@ export class TaskManagerTreeProvider
   }
 
   async getChildren(): Promise<TaskTreeNode[]> {
+    const nodes = this.rootNodes()
+    this.planner.record(nodes, nodeKey, nodeSignature) // 视图取数即基线
+    return nodes
+  }
+
+  private rootNodes(): TaskTreeNode[] {
     if (!this.loaded) {
       // 首次拉取完成前视图可能先来取数：给加载占位，避免先闪一下「暂无任务」
-      return [{ kind: 'info', text: '正在加载任务列表…', icon: 'sync~spin' }]
+      return [this.infoNode('正在加载任务列表…', 'sync~spin')]
     }
     if (this.loadError) {
-      return [{ kind: 'info', text: `列表拉取失败：${this.loadError}`, icon: 'error' }]
+      return [this.infoNode(`列表拉取失败：${this.loadError}`, 'error')]
     }
     if (this.tasks.length === 0) {
-      return [{ kind: 'info', text: '暂无任务：点击标题栏「打开控制台」新建', icon: 'info' }]
+      return [this.infoNode('暂无任务：点击标题栏「打开控制台」新建', 'info')]
     }
-    return this.tasks.map((task): TaskTreeNode => ({ kind: 'task', task }))
+    const nodes: TaskTreeNode[] = []
+    const keys: string[] = []
+    for (const task of this.tasks) {
+      const key = NODE_KEY.task(task)
+      const node = this.nodeCache.sync<Extract<TaskTreeNode, { kind: 'task' }>>(key, () => ({
+        kind: 'task',
+        task,
+      }))
+      node.task = task // 轮询拉取到新对象后就地更新，节点身份不变
+      nodes.push(node)
+      keys.push(key)
+    }
+    this.nodeCache.retain(keys)
+    return nodes
+  }
+
+  private infoNode(text: string, icon: string): TaskTreeNode {
+    const node = this.nodeCache.sync<Extract<TaskTreeNode, { kind: 'info' }>>(
+      NODE_KEY.info(icon),
+      () => ({ kind: 'info', text, icon })
+    )
+    node.text = text
+    return node
   }
 
   dispose(): void {

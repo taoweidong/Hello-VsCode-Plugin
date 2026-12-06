@@ -1,5 +1,6 @@
 import * as vscode from 'vscode'
 import { reasonOf } from '../services/errors'
+import type { Logger } from '../services/logger'
 import type { DraftBoxService } from '../features/drafts/draftBoxService'
 import type { FavoritesService } from '../features/favorites/favoritesService'
 import type { InitService } from '../features/init/initService'
@@ -18,6 +19,10 @@ import type { CommandRegistrar } from './shared'
 export interface CommandDeps {
   taskRunner: TaskRunner
   outputChannel: vscode.OutputChannel
+  /** 统一日志（v5.2.0）：诊断报告取其缓冲 */
+  logger: Logger
+  /** 扩展版本号（诊断报告环境段） */
+  extensionVersion: string
   initService: InitService
   /** 打开任务管理弹框（v2.6：TaskManagerPanel.createOrShow，extension.ts 注入闭包）。 */
   openTaskManager: () => void
