@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "id": "6aa4eb60-2d0d-421c-8c5b-816ccf8aa9cb",
+      "name": "tasks.json",
+      "path": ".vscode/tasks.json",
+      "isFolder": false,
+      "addedAt": "2026-12-06T12:47:12.445Z"
+    }
+  ]
+}

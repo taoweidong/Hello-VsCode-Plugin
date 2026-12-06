@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "groups": [
+    {
+      "id": "9235e17e-c7ef-4709-ae08-7ee6d00bcdca",
+      "name": "nvm",
+      "createdAt": "2026-12-06T10:47:57.034Z"
+    }
+  ],
+  "commands": [
+    {
+      "id": "51015c4b-bb9a-4153-ba55-3460a2b00528",
+      "name": "nvm list",
+      "command": "nvm list",
+      "description": "nvm版本查询",
+      "groupId": "9235e17e-c7ef-4709-ae08-7ee6d00bcdca",
+      "addedAt": "2026-12-06T10:47:36.804Z",
+      "lastUsedAt": "2026-12-06T12:46:49.246Z",
+      "useCount": 5
+    }
+  ]
+}
