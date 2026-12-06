@@ -4,6 +4,23 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [5.3.2] - 2026-12-06
+
+### 新增（键盘快捷键与使用指引）
+
+- 三条默认 chord 快捷键（Win/Linux `Ctrl+K …`，macOS `Cmd+K …`）：
+  `Ctrl+K Ctrl+Q` 收藏当前终端最近执行的命令、`Ctrl+K Ctrl+R` 快速执行、
+  `Ctrl+K Ctrl+N` 新增快捷命令。**用 chord 是因为 VS Code 终端默认把普通组合键发给 shell，
+  扩展命令的单键在终端里会"按了没反应"**，chord 默认跳过 shell；
+- 功能介绍 09 新增「如何使用」章节：前提条件（Shell Integration / 扩展激活时机）、
+  三步收藏最近命令、快捷键表、失败排查表；开发指南 12 补键位设计口径；
+- 承接 18 方案 T-2「无键盘快捷键」与 16 方案 N6 的遗留项，见 20 号方案。
+
+### 验证
+
+- `npm run gate` 全量十步全绿（70 文件 / 904 例，宿主集成 23 例）；
+  第 ⑨ 步 `vsce ls` 通过，确认 chord 键位与 `mac` 覆盖字段被清单 schema 接受。
+
 ## [5.3.1] - 2026-12-06
 
 ### 修复（终端最近命令无法提取）

@@ -2,7 +2,7 @@
   "name": "hello-vscode-plugin",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "5.3.1",
+  "version": "5.3.2",
   "publisher": "your-publisher",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -665,7 +665,23 @@
         "contents": "还没有快捷命令。键入一条常用命令，或从终端选区 / 剪贴板收藏；单击即可在终端执行。\n[新增快捷命令](command:extStarter.addQuickCommand)  [从终端收藏](command:extStarter.captureTerminalSelection)"
       }
     ],
-    "keybindings": [],
+    "keybindings": [
+      {
+        "command": "extStarter.captureTerminalSelection",
+        "key": "ctrl+k ctrl+q",
+        "mac": "cmd+k cmd+q"
+      },
+      {
+        "command": "extStarter.quickRunCommands",
+        "key": "ctrl+k ctrl+r",
+        "mac": "cmd+k cmd+r"
+      },
+      {
+        "command": "extStarter.addQuickCommand",
+        "key": "ctrl+k ctrl+n",
+        "mac": "cmd+k cmd+n"
+      }
+    ],
     "configuration": {
       "title": "%configuration.title%",
       "properties": {
