@@ -14,8 +14,10 @@ import { locateTaskLabel } from './tasksJsonLocator'
  * 刷新路径（10 方案 §9）：
  * - `refresh()`（标题栏命令）：清空去抖队列并立即重新加载；
  * - watcher / 工作区变化 / 授予信任 → 300ms 去抖重新加载；
- * - 运行开始/结束、收藏、清空最近 → status/usage 事件只 fire，不重新 fetchTasks；
- * - 加载失败保留旧数据，由 provider 置错误 info。
+ * - 运行开始/结束、收藏、清空最近 → status/usage 事件只通知树定向刷新，不重新 fetchTasks；
+ * - 加载失败保留旧数据，由 provider 置错误 info；
+ * - 在途加载期间到达的刷新请求不会被吞：provider 在在途结束后补刷一次
+ *   （在途的 fetchTasks 可能早于这次触发它的变化，见 taskExplorerTreeProvider）。
  *
  * 关键红线（10 方案 §5.3）：只执行 `fetchTasks()` 返回的对象，绝不重建
  * `ShellExecution`；最近运行只在「本扩展 run 命令 executeTask 成功之后」记录。

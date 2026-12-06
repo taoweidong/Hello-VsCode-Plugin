@@ -55,6 +55,8 @@ withDefaults(
   font-family: var(--ui-font);
   font-size: var(--ui-font-size);
   line-height: 1;
+  /* 文字按钮不折行：窄面板下标题栏的主按钮曾因被挤压而竖排成「新/建/任/务」 */
+  white-space: nowrap;
   cursor: pointer;
   transition:
     background-color var(--ui-motion),

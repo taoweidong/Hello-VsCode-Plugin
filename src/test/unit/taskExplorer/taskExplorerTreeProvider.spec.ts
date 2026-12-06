@@ -1,10 +1,15 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import * as vscode from 'vscode'
-import { TaskExplorerTreeProvider } from '../../../extension/features/taskExplorer/taskExplorerTreeProvider'
+import {
+  FIRST_PAINT_WAIT_MS,
+  TaskExplorerTreeProvider,
+  type TaskExplorerNode,
+} from '../../../extension/features/taskExplorer/taskExplorerTreeProvider'
 import { type WorkspaceTaskEntry } from '../../../extension/features/taskExplorer/taskSource'
 import { TaskStatusTracker } from '../../../extension/features/taskExplorer/taskStatusTracker'
 import { TaskUsageStore } from '../../../extension/features/taskExplorer/taskUsageStore'
 import {
+  __fireTaskEnd,
   __fireTaskStart,
   __resetStubs,
   __setConfig,
@@ -19,14 +24,23 @@ import { makeFolder, makeShellExecution, makeTask, setWorkspace } from './suppor
 /**
  * 树视图（10 方案 §7，§11.2 用例 ①-⑭）：三组固定顺序、空态占位、
  * 四种 contextValue、运行态图标、失效 ref 隐藏、失败保留旧数据。
+ * v5.1.5：首屏骨架 / 在途补刷 / 差分定向刷新 / 分组设置就地重建。
  */
 
 const root = makeFolder('work', '/repo/work')
 
 type GroupNode = { kind: 'group'; group: string; children: { kind: string }[]; count: number }
 
+/** onDidChangeTreeData 的一次通知载荷：单节点 / 节点数组 / undefined（整树刷新）。 */
+type TreeFire = TaskExplorerNode | TaskExplorerNode[] | undefined
+
 beforeEach(() => {
   __resetStubs()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 interface Harness {
@@ -812,37 +826,368 @@ describe('TaskExplorerTreeProvider（工作区任务组）', () => {
   })
 })
 
-describe('配置变更监听（v5.1.1 P3-16：显式键枚举）', () => {
+describe('配置变更监听（v5.1.1 P3-16：显式键枚举；v5.1.5 就地重建）', () => {
   type ConfigChangeEvent = { affectsConfiguration(section: string): boolean }
   const asListener = (fn: (event: ConfigChangeEvent) => unknown) =>
     fn as unknown as (event: ConfigChangeEvent) => void
 
-  it('任务树相关配置键变更 → 触发 refresh', async () => {
-    const spy = vi.spyOn(vscode.workspace, 'onDidChangeConfiguration')
-    const { provider } = makeHarness()
-    const refresh = vi.spyOn(provider, 'refresh')
-    const listener = asListener(spy.mock.calls.at(-1)![0])
-    refresh.mockClear()
+  /** 在 harness 创建前布防（spy 只记录布防之后的调用）。 */
+  function armConfigSpy(): void {
+    vi.spyOn(vscode.workspace, 'onDidChangeConfiguration')
+  }
 
-    listener({ affectsConfiguration: (section) => section === 'extStarter.taskGroupSeparator' })
-    expect(refresh).toHaveBeenCalledTimes(1)
-    listener({ affectsConfiguration: (section) => section === 'extStarter.taskExpanded' })
-    expect(refresh).toHaveBeenCalledTimes(2)
+  /** 取 provider 注册的配置变更监听（每个 harness 恰好注册一个；须先 armConfigSpy）。 */
+  function configListener(): (event: ConfigChangeEvent) => void {
+    const spy = vscode.workspace.onDidChangeConfiguration as unknown as ReturnType<typeof vi.fn>
+    return asListener(spy.mock.calls.at(-1)![0])
+  }
+
+  const affects = (section: string): ConfigChangeEvent => ({
+    affectsConfiguration: (candidate) => candidate === section,
+  })
+
+  it('任务树相关配置键变更 → 就地重建（不重新 fetchTasks）并整树刷新', async () => {
+    const deep = makeTask({ name: 'a-b-c', folder: root })
+    setWorkspace([root], [deep])
+    armConfigSpy()
+    const { provider } = makeHarness()
+    await provider.refresh()
+    const fetchCalls = (): number =>
+      __stubs.recorded.filter((event) => event.kind === 'fetchTasks').length
+    /** 取当前 file 节点（模型换代后是新对象，每次重新取）。 */
+    const currentFileNode = async (): Promise<TaskExplorerNode> =>
+      (await roots(provider))[2]!.children[0] as unknown as TaskExplorerNode
+    const before = await provider.getChildren(await currentFileNode())
+    expect(before[0]).toMatchObject({ kind: 'taskFolder', name: 'a' })
+
+    const fires: TreeFire[] = []
+    provider.onDidChangeTreeData((element) => fires.push(element as TreeFire))
+    __setConfig('extStarter', 'taskGroupMaxLevel', 1)
+    configListener()(affects('extStarter.taskGroupMaxLevel'))
+
+    expect(fetchCalls()).toBe(1) // 展示设置只重建，不重新拉取任务
+    expect(fires).toEqual([undefined]) // 节点整体换代 → 整树刷新
+    const folderA = (await provider.getChildren(await currentFileNode()))[0]
+    const leaves = (await provider.getChildren(folderA)) as never as { displayLabel?: string }[]
+    expect(leaves[0]?.displayLabel).toBe('b-c') // 新设置即时生效
     provider.dispose()
   })
 
-  it('无关配置键变更 → 不触发 refresh', async () => {
-    const spy = vi.spyOn(vscode.workspace, 'onDidChangeConfiguration')
+  it('无关配置键变更 → 不重建、不刷新、不拉取', async () => {
+    setWorkspace([root], [makeTask({ name: 'build', folder: root })])
+    armConfigSpy()
     const { provider } = makeHarness()
-    const refresh = vi.spyOn(provider, 'refresh')
-    const listener = asListener(spy.mock.calls.at(-1)![0])
-    refresh.mockClear()
+    await provider.refresh()
+    const fires: TreeFire[] = []
+    provider.onDidChangeTreeData((element) => fires.push(element as TreeFire))
+    const listener = configListener()
+    const fetchBefore = __stubs.recorded.filter((event) => event.kind === 'fetchTasks').length
 
-    listener({
-      affectsConfiguration: (section) => section === 'extStarter.quickCommandReuseTerminal',
+    listener(affects('extStarter.quickCommandReuseTerminal'))
+    listener(affects('editor.fontSize'))
+    expect(fires).toHaveLength(0)
+    expect(__stubs.recorded.filter((event) => event.kind === 'fetchTasks').length).toBe(fetchBefore)
+    provider.dispose()
+  })
+})
+
+describe('TaskExplorerTreeProvider（首屏骨架与加载时序，v5.1.5）', () => {
+  /** 可控的 fetchTasks：由用例决定何时返回（模拟慢宿主）。 */
+  function deferredTasks(): { promise: Promise<Task[]>; resolve: (tasks: Task[]) => void } {
+    let resolve!: (tasks: Task[]) => void
+    const promise = new Promise<Task[]>((done) => {
+      resolve = done
     })
-    listener({ affectsConfiguration: (section) => section === 'editor.fontSize' })
-    expect(refresh).not.toHaveBeenCalled()
+    return { promise, resolve }
+  }
+
+  function stubSlowFetch(): ReturnType<typeof deferredTasks> {
+    const pending = deferredTasks()
+    vi.spyOn(vscode.tasks, 'fetchTasks').mockImplementation((() => pending.promise) as never)
+    return pending
+  }
+
+  function capture(provider: TaskExplorerTreeProvider): TreeFire[] {
+    const fires: TreeFire[] = []
+    provider.onDidChangeTreeData((element) => fires.push(element as TreeFire))
+    return fires
+  }
+
+  it('fetchTasks 在首屏等待上限内完成：直接出完整内容，不闪骨架、不多发一次刷新', async () => {
+    const build = makeTask({ name: 'build', folder: root })
+    setWorkspace([root], [build])
+    const { provider } = makeHarness()
+    const fires = capture(provider)
+
+    const groups = await roots(provider)
+    expect(fires).toHaveLength(0) // getChildren 自己带回了最新内容
+    expect(groups[2]?.children[0]).toMatchObject({ kind: 'file' })
+    expect(provider.getTreeItem(groups[0] as never).description).toBe('0 条')
+    provider.dispose()
+  })
+
+  it('fetchTasks 超过首屏等待上限：先交出三组骨架，加载完成后再整树刷新', async () => {
+    vi.useFakeTimers()
+    const build = makeTask({ name: 'build', folder: root })
+    setWorkspace([root], [build])
+    const pending = stubSlowFetch()
+    const { provider } = makeHarness()
+    const fires = capture(provider)
+
+    const firstPaint = roots(provider)
+    await vi.advanceTimersByTimeAsync(FIRST_PAINT_WAIT_MS - 1)
+    // 上限之内：仍在不出内容地等待（视图标题栏自带进度条）
+    expect(fires).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1)
+    const skeleton = await firstPaint
+
+    const loading = { kind: 'info', text: '正在加载任务…', icon: 'sync~spin' }
+    expect(skeleton.map((node) => node.group)).toEqual(['recent', 'favorites', 'tasks'])
+    for (const group of skeleton) {
+      expect(group.children).toEqual([loading])
+    }
+    // 骨架的分组行与加载后同形：同标签 / 同图标 / 同展开态，只是暂不显示条数
+    const items = skeleton.map((node) => provider.getTreeItem(node as never))
+    expect(items.map((item) => item.label)).toEqual(['最近运行', '收藏', '工作区任务'])
+    expect(items.map((item) => (item.iconPath as vscode.ThemeIcon).id)).toEqual([
+      'history',
+      'star-full',
+      'list-tree',
+    ])
+    expect(
+      items.map((item) => item.collapsibleState === vscode.TreeItemCollapsibleState.Expanded)
+    ).toEqual([true, true, true])
+    expect(items.every((item) => item.description === undefined)).toBe(true)
+    expect(fires).toHaveLength(0) // 骨架期间无刷新通知
+
+    pending.resolve([build])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fires).toEqual([undefined]) // 首次加载完成 → 整树刷新
+
+    const loaded = await roots(provider)
+    expect(loaded[0]?.children[0]).toMatchObject({ kind: 'info', text: '暂无最近运行的任务' })
+    expect(loaded[2]?.children[0]).toMatchObject({ kind: 'file' })
+    expect(provider.getTreeItem(loaded[2] as never).description).toBe('1 个')
+    provider.dispose()
+  })
+
+  it('视图尚未请求过根节点时的加载（watcher / 工作区变化触发）不发刷新通知', async () => {
+    const pending = stubSlowFetch()
+    setWorkspace([root], [])
+    const { provider } = makeHarness()
+    const fires = capture(provider)
+
+    const load = provider.refresh()
+    pending.resolve([])
+    await load
+    expect(fires).toHaveLength(0) // 没有视图内容需要刷新；首次 getChildren 直接读到结果
+
+    const groups = await roots(provider)
+    expect(groups[2]?.children[0]).toMatchObject({ kind: 'info' })
+    expect(fires).toHaveLength(0) // 首屏直接拿到已加载内容
+    provider.dispose()
+  })
+
+  it('在途加载期间到达的刷新请求不被吞：在途结束后补刷一次', async () => {
+    const pending = stubSlowFetch()
+    setWorkspace([root], [])
+    const { provider } = makeHarness()
+    const fetchSpy = vscode.tasks.fetchTasks as unknown as ReturnType<typeof vi.fn>
+
+    const first = provider.refresh()
+    const second = provider.refresh() // 加载中改了 tasks.json → watcher 触发的刷新
+    expect(fetchSpy).toHaveBeenCalledTimes(1) // 不并发叠加
+    let secondSettled = false
+    void second.then(() => {
+      secondSettled = true
+    })
+
+    pending.resolve([])
+    await first
+    expect(fetchSpy).toHaveBeenCalledTimes(2) // 在途结束后补刷
+    expect(secondSettled).toBe(true) // 在途期间发起的调用方等到补刷完成才落定
+
+    // 落定后不再残留补刷
+    const third = provider.refresh()
+    expect(fetchSpy).toHaveBeenCalledTimes(3)
+    await third
+    provider.dispose()
+  })
+
+  it('视图首屏等待时已有加载在途：只跟随，不额外触发补刷', async () => {
+    vi.useFakeTimers()
+    const pending = stubSlowFetch()
+    setWorkspace([root], [])
+    const { provider } = makeHarness()
+    const fetchSpy = vscode.tasks.fetchTasks as unknown as ReturnType<typeof vi.fn>
+
+    const load = provider.refresh() // 如激活后 watcher 先一步触发
+    const paint = roots(provider) // 视图随后请求根节点
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+
+    pending.resolve([])
+    await vi.advanceTimersByTimeAsync(0)
+    await Promise.all([load, paint])
+    expect(fetchSpy).toHaveBeenCalledTimes(1) // 首屏只跟随在途加载
+    provider.dispose()
+  })
+
+  it('dispose 后不再发刷新通知（在途加载晚落定）', async () => {
+    vi.useFakeTimers()
+    const pending = stubSlowFetch()
+    setWorkspace([root], [])
+    const { provider } = makeHarness()
+    const fires = capture(provider)
+    const paint = roots(provider)
+    await vi.advanceTimersByTimeAsync(FIRST_PAINT_WAIT_MS)
+    const groups = await paint // 骨架已交给视图
+    expect(groups[0]?.children[0]).toMatchObject({ kind: 'info', icon: 'sync~spin' })
+
+    provider.dispose()
+    pending.resolve([])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fires).toHaveLength(0)
+  })
+})
+
+describe('TaskExplorerTreeProvider（差分定向刷新，v5.1.5）', () => {
+  function capture(provider: TaskExplorerTreeProvider): TreeFire[] {
+    const fires: TreeFire[] = []
+    provider.onDidChangeTreeData((element) => fires.push(element as TreeFire))
+    return fires
+  }
+
+  const ref = (name: string) => ({ scopeUri: String(root.uri), source: 'Workspace', name })
+
+  it('运行任务：最近运行列表变化 → 只刷新「最近运行」分组', async () => {
+    const build = makeTask({ name: 'build', folder: root })
+    setWorkspace([root], [build])
+    const { provider, usage } = makeHarness()
+    await provider.refresh()
+    const groups = await roots(provider)
+    const fires = capture(provider)
+
+    usage.recordRun(ref('build'))
+    expect(fires).toHaveLength(1)
+    expect(fires[0]).toBe(groups[0]) // 同一对象：分组节点持有固定实例
+    expect(groups[2]?.children).toHaveLength(1) // 工作区任务结构未被重建
+    provider.dispose()
+  })
+
+  it('收藏任务：刷新「收藏」分组 + 该任务在工作区树中的节点（同一对象），不动其余', async () => {
+    const build = makeTask({ name: 'build', folder: root })
+    const test = makeTask({ name: 'test', folder: root })
+    setWorkspace([root], [build, test])
+    const { provider, usage } = makeHarness()
+    await provider.refresh()
+    const groups = await roots(provider)
+    const taskNodes = (await provider.getChildren(groups[2]?.children[0] as never)) as never as {
+      entry: WorkspaceTaskEntry
+    }[]
+    const fires = capture(provider)
+
+    usage.addFavorite(ref('build'))
+    expect(fires).toHaveLength(1)
+    const payload = fires[0] as TaskExplorerNode[]
+    expect(payload).toContain(groups[1]) // 收藏列表变化
+    expect(payload).toContain(taskNodes[0]) // 工作区树里的 build 行（行内星标按钮随 when 切换）
+    expect(payload).not.toContain(groups[0])
+    expect(payload).not.toContain(groups[2])
+    expect(payload).not.toContain(taskNodes[1])
+    provider.dispose()
+  })
+
+  it('运行态变化且列表顺序不变：只刷新该任务的节点，不刷新任何分组', async () => {
+    const build = makeTask({ name: 'build', folder: root })
+    const test = makeTask({ name: 'test', folder: root })
+    setWorkspace([root], [build, test])
+    const { provider } = makeHarness()
+    await provider.refresh()
+    const groups = await roots(provider)
+    const taskNodes = (await provider.getChildren(groups[2]?.children[0] as never)) as never as {
+      entry: WorkspaceTaskEntry
+    }[]
+    const fires = capture(provider)
+
+    const execution = new FakeTaskExecution(test)
+    __setTaskExecutions([execution])
+    __fireTaskStart(execution)
+    await new Promise((resolve) => setTimeout(resolve, 150)) // status 100ms 去抖
+
+    expect(fires).toHaveLength(1)
+    expect(fires[0]).toBe(taskNodes[1]) // 单个目标按节点本身通知：只有 test 行换成转圈
+    const item = provider.getTreeItem(taskNodes[1] as never)
+    expect(item.contextValue).toBe('workspaceTaskRunning')
+    expect((item.iconPath as vscode.ThemeIcon).id).toBe('sync~spin')
+
+    __setTaskExecutions([])
+    __fireTaskEnd(execution)
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(fires).toHaveLength(2)
+    expect(fires[1]).toBe(taskNodes[1]) // 停止后同样只刷新这一行
+    provider.dispose()
+  })
+
+  it('与本树无关的任务执行（其他来源）不产生任何刷新', async () => {
+    setWorkspace([root], [makeTask({ name: 'build', folder: root })])
+    const { provider } = makeHarness()
+    await provider.refresh()
+    const fires = capture(provider)
+
+    __fireTaskStart(new FakeTaskExecution(makeTask({ name: 'lint', folder: root, source: 'npm' })))
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(fires).toHaveLength(0)
+    provider.dispose()
+  })
+
+  it('任务同时在最近运行中：运行态变化伴随置顶排序 → 分组与节点合并为一次通知', async () => {
+    const build = makeTask({ name: 'build', folder: root })
+    const test = makeTask({ name: 'test', folder: root })
+    setWorkspace([root], [build, test])
+    const { provider, usage } = makeHarness()
+    await provider.refresh()
+    usage.recordRun(ref('build'), 100)
+    usage.recordRun(ref('test'), 200)
+    const groups = await roots(provider)
+    const taskNodes = (await provider.getChildren(groups[2]?.children[0] as never)) as never as {
+      entry: WorkspaceTaskEntry
+    }[]
+    const fires = capture(provider)
+
+    const execution = new FakeTaskExecution(build)
+    __setTaskExecutions([execution])
+    __fireTaskStart(execution)
+    await new Promise((resolve) => setTimeout(resolve, 150))
+
+    expect(fires).toHaveLength(1)
+    const payload = fires[0] as TaskExplorerNode[]
+    expect(payload).toContain(groups[0]) // 最近运行置顶 → 列表顺序变化
+    expect(payload).toContain(taskNodes[0])
+    expect(payload).not.toContain(taskNodes[1])
+    provider.dispose()
+  })
+
+  it('虚拟文件夹树按模型缓存：重复展开 / 状态变化后返回同一数组（不重建）', async () => {
+    const tasks = [
+      makeTask({ name: 'common-build', folder: root }),
+      makeTask({ name: 'common-test', folder: root }),
+    ]
+    setWorkspace([root], tasks)
+    const { provider, usage } = makeHarness()
+    await provider.refresh()
+    const fileNode = (await roots(provider))[2]?.children[0] as never
+    const first = await provider.getChildren(fileNode)
+    const folderNode = first[0] as never
+    const leavesFirst = await provider.getChildren(folderNode)
+
+    usage.recordRun(ref('common-build'))
+    expect(await provider.getChildren(fileNode)).toBe(first)
+    expect(await provider.getChildren(folderNode)).toBe(leavesFirst)
+
+    // 模型换代（重新加载）后才是新节点对象
+    await provider.refresh()
+    expect(await provider.getChildren(fileNode)).not.toBe(first)
     provider.dispose()
   })
 })

@@ -35,6 +35,12 @@ pages.ts 登记 → vite rollupOptions.input 自动纳入 → 构建出 .vite/ma
 - **样式门禁**（构建期红线）：颜色只用 `--vscode-*` 令牌；尺寸只用 `--ui-*`（禁 px 字面量）；
   禁 `v-html` / `innerHTML` / 模板静态 style 属性 / 白名单外 import；产物 CSS 禁止
   `url(/…)`（vite `base: './'` 的配套红线——违反即字体 404、图标全灭）。
+- **页面骨架两种布局（v5.1.5）**：`AppShell` 默认 `layout="page"`（内容自然撑高、整页
+  滚动）；数据页用 `layout="fill"`——表头 / 查询区 / 分页固定，只有数据区滚动，以
+  taskManager 为基准（规格见 04 §5.2）；
+- **模态弹框的焦点与键盘（v5.1.5）**：打开聚焦首字段、Tab 循环、关闭归还焦点由弹框
+  组件自己做（`TaskDialog`，04 §4.12）；Esc 在弹框根节点 capture 统一处理，避免与
+  SchemaForm 自身的 Esc 处理重复发 cancel。
 
 ## 扩展实操
 

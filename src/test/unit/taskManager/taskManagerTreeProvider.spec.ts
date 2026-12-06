@@ -67,6 +67,28 @@ describe('TaskManagerTreeProvider：数据加载', () => {
     expect(nodes[0].kind === 'info' && nodes[0].text).toContain('暂无任务')
   })
 
+  it('首次拉取落定前显示加载占位，不闪「暂无任务」空态（v5.1.5）', async () => {
+    const nodes = await provider.getChildren()
+    expect(nodes).toHaveLength(1)
+    expect(nodes[0]).toMatchObject({ kind: 'info', icon: 'sync~spin' })
+    expect(nodes[0].kind === 'info' && nodes[0].text).toContain('正在加载')
+
+    await provider.refresh()
+    const settled = await provider.getChildren()
+    expect(settled[0]).toMatchObject({ kind: 'info', icon: 'info' }) // 落定后才判空态
+    expect(settled[0].kind === 'info' && settled[0].text).toContain('暂无任务')
+  })
+
+  it('首拉即失败：落定后显示错误节点，不停留在加载占位', async () => {
+    vi.spyOn(api, 'query').mockRejectedValue(new Error('网络中断'))
+    const during = await provider.getChildren()
+    expect(during[0]).toMatchObject({ kind: 'info', icon: 'sync~spin' }) // 失败落定前仍是占位
+    await provider.refresh()
+    const nodes = await provider.getChildren()
+    expect(nodes[0]).toMatchObject({ kind: 'info', icon: 'error' })
+    expect(nodes[0].kind === 'info' && nodes[0].text).toContain('网络中断')
+  })
+
   it('拉取失败：info 错误节点（保留旧数据不置空）', async () => {
     await api.create({ name: '任务甲', branch: 'main', buildType: 'full' })
     await provider.refresh()

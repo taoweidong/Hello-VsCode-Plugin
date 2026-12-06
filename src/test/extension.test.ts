@@ -504,6 +504,9 @@ suite('Task Explorer 全流程真实环境验证（多任务类型 / 树结构 /
   test('树形结构（单根）：三组根 → tasks.json → 全部任务；图标按类型/分组', async function (this: Mocha.Context): Promise<void> {
     this.timeout(40000)
     const host = makeHostTaskProvider()
+    // v5.1.5：根 getChildren 在首屏等待上限内未加载完会先交出骨架，
+    // 断言树内容前显式等首次加载落定
+    await host.provider.refresh()
     try {
       const groups = (await host.provider.getChildren()) as Extract<
         TaskExplorerNode,
@@ -713,6 +716,9 @@ suite('Task Explorer 全流程真实环境验证（多任务类型 / 树结构 /
 
   test('收藏与最近运行分组：按名称排序 / 时间倒序 / 清空不影响收藏', async () => {
     const host = makeHostTaskProvider()
+    // v5.1.5：根 getChildren 在首屏等待上限内未加载完会先交出骨架，
+    // 断言树内容前显式等首次加载落定
+    await host.provider.refresh()
     try {
       const entries = await e2eEntries()
       const build = entries.find((entry) => entry.label === 'e2e-shell-build')!
@@ -736,7 +742,8 @@ suite('Task Explorer 全流程真实环境验证（多任务类型 / 树结构 /
       )
 
       // 运行记录倒序 + 分组计数（真实 store 数据驱动）。
-      // 注意：usage 事件会整体重建 group 节点实例，必须重新拉取根节点再取 children
+      // usage 事件只原地替换分组 children（分组节点实例自 v5.1.5 起固定）；
+      // 这里重新拉取根节点只是沿用既有写法
       host.usage.recordRun(proc.ref, 100)
       host.usage.recordRun(build.ref, 200)
       const groupsAfterRun = (await host.provider.getChildren()) as Extract<
@@ -779,6 +786,9 @@ suite('Task Explorer 全流程真实环境验证（多任务类型 / 树结构 /
   test('真实运行 → 三处运行态一致（转圈）→ 真实停止 → 状态恢复', async function (this: Mocha.Context): Promise<void> {
     this.timeout(30000)
     const host = makeHostTaskProvider()
+    // v5.1.5：根 getChildren 在首屏等待上限内未加载完会先交出骨架，
+    // 断言树内容前显式等首次加载落定
+    await host.provider.refresh()
     try {
       const runStop = (await e2eEntries()).find((entry) => entry.label === 'e2e-run-stop')!
       assert.ok(runStop, '长驻任务应被发现')

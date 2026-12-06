@@ -27,6 +27,9 @@ import TaskDialog from './TaskDialog.vue'
  *
  * 组件级拆分（17 方案阶段 3 遗留补做）：表格区在 TaskTable、增改弹框在 TaskDialog，
  * 本文件只剩查询区装配与事件接线。
+ *
+ * 布局（v5.1.5）：AppShell layout=fill——标题栏 / 查询区 / 分页固定，只有表格数据行
+ * 滚动；页面级反馈经 TaskTable 的 feedback 属性显示在表头栏，不推移表格。
  */
 
 const {
@@ -77,6 +80,14 @@ const PAGE_SIZE_OPTIONS = [
   { value: '20', label: '20 条 / 页' },
   { value: '50', label: '50 条 / 页' },
 ]
+
+/** 关键字框回车即查询；输入法组合中的回车只是确认候选词，不触发。 */
+function searchOnEnter(event: KeyboardEvent): void {
+  if (event.isComposing) {
+    return
+  }
+  search()
+}
 </script>
 
 <template>
@@ -84,6 +95,7 @@ const PAGE_SIZE_OPTIONS = [
     title="任务管理"
     subtitle="典型 CRUD 实例：查询参数 + 数据表格 + 分页（后端接口打桩模拟，可切真实 REST）"
     width="full"
+    layout="fill"
   >
     <template #actions>
       <VButton variant="primary" icon="add" title="新建任务" @click="openCreate">
@@ -91,9 +103,14 @@ const PAGE_SIZE_OPTIONS = [
       </VButton>
     </template>
 
-    <!-- 上部：查询参数区 -->
+    <!-- 上部：查询参数区（回车即查询） -->
     <section class="task-filters" aria-label="查询参数">
-      <VInput v-model="query.keyword" placeholder="按任务名称 / 分支关键字搜索" :invalid="false" />
+      <VInput
+        v-model="query.keyword"
+        placeholder="按任务名称 / 分支关键字搜索"
+        :invalid="false"
+        @keydown.enter="searchOnEnter"
+      />
       <VSelect v-model="query.status" :options="STATUS_OPTIONS" />
       <VSelect v-model="query.buildType" :options="BUILD_TYPE_OPTIONS" />
       <VSelect
@@ -107,16 +124,7 @@ const PAGE_SIZE_OPTIONS = [
       </VToolbar>
     </section>
 
-    <p
-      v-if="feedback"
-      class="task-feedback"
-      :class="`task-feedback--${feedback.kind}`"
-      role="status"
-    >
-      {{ feedback.text }}
-    </p>
-
-    <!-- 下部：数据表格区（渲染契约见 TaskTable） -->
+    <!-- 下部：数据表格区（页面级反馈条显示在表头栏，见 TaskTable） -->
     <TaskTable
       :items="items"
       :loading="loading"
@@ -126,6 +134,7 @@ const PAGE_SIZE_OPTIONS = [
       :can-prev="canPrev"
       :can-next="canNext"
       :delete-confirm="deleteConfirm"
+      :feedback="feedback"
       @open-create="openCreate"
       @open-edit="openEdit"
       @delete="confirmDelete"
@@ -154,6 +163,8 @@ const PAGE_SIZE_OPTIONS = [
     auto;
   gap: var(--ui-space-2);
   align-items: center;
+  /* fill 骨架里查询区不参与收缩：收缩（数据区滚动）只发生在表格卡片内 */
+  flex: none;
   margin-bottom: var(--ui-space-4);
 }
 
@@ -177,22 +188,5 @@ const PAGE_SIZE_OPTIONS = [
   .task-filters > :last-child {
     justify-self: start;
   }
-}
-
-.task-feedback {
-  margin: 0 0 var(--ui-space-3);
-  padding: var(--ui-space-1) var(--ui-space-2);
-  border-radius: var(--ui-radius);
-  font-size: 0.9em;
-}
-
-.task-feedback--success {
-  color: var(--ui-success, var(--ui-fg));
-  background: var(--ui-surface-hover);
-}
-
-.task-feedback--error {
-  color: var(--ui-error, var(--ui-fg));
-  background: var(--ui-surface-hover);
 }
 </style>

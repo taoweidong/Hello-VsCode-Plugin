@@ -13,12 +13,26 @@ import type { TaskUsageStore } from './taskUsageStore'
  * - 工作区任务组：单根为 `tasks.json → 任务`，多根为「文件夹 → tasks.json → 任务」；
  *   v2.4 起任务 label 按 `-` 分段展示为**虚拟文件夹树**（如 `a-b-c` → a → b → 任务），
  *   只有叶子是真实可运行任务；最近运行 / 收藏保持平铺（操作性列表不加层级）；
- * - 三个 group 节点持有固定实例（只替换 children），刷新后展开状态不丢；
+ * - 三个 group 节点持有固定实例（只原地替换 children），刷新后展开状态不丢；
  * - 运行态在 getTreeItem 时实时查询 status.isRunning（不缓存布尔值），最近运行/
  *   收藏/工作区任务三处同 key 节点显示天然一致；
- * - usage / status 变化只 fire（不重新 fetchTasks）；fetchTasks 仅由 refresh()
+ * - usage / status 变化只通知刷新（不重新 fetchTasks）；fetchTasks 仅由 refresh()
  *   触发（首次展开、watcher、工作区/信任变化、手动刷新）；
  * - 失效 ref（任务改名/文件夹移除）直接隐藏：favorites 存储保留、recent 由上限淘汰。
+ *
+ * 加载与刷新模型（v5.1.5 流畅度优化）：
+ * - **首屏骨架**：根 `getChildren` 至多等 {@link FIRST_PAINT_WAIT_MS}；超时先交出三组
+ *   分组（各带一行加载占位），首次加载完成后再整树刷新。`fetchTasks` 够快时直接出
+ *   完整内容、不闪占位——视图不再整段空白；
+ * - **单飞不丢请求**：在途加载期间到达的刷新请求（watcher / 工作区 / 信任 / 手动）
+ *   在在途结束后补刷一次。在途的 `fetchTasks` 可能早于触发这次请求的变化，直接
+ *   复用会让树停在旧数据；
+ * - **模型变化 → 整树刷新**：`fetchTasks` 结果或分组设置变化时重建工作区任务树
+ *   （新节点对象）并 fire 根；分组设置变化只重建、不重新 `fetchTasks`；
+ * - **状态变化 → 定向刷新**：运行态 / 收藏 / 最近运行变化不重建模型，按差分只通知
+ *   受影响节点——列表变化刷新所在分组，仅状态变化只刷新对应任务节点。VS Code 按
+ *   **对象身份**定位待刷新元素，所以分组节点持有固定实例、任务节点在同一代模型内
+ *   复用同一对象（模型换代后一律走整树刷新，不依赖旧对象）。
  */
 
 export type TaskExplorerGroup = 'recent' | 'favorites' | 'tasks'
@@ -53,6 +67,9 @@ export type TaskExplorerNode =
       /** 树内显示名（剥前缀后的短名）；完整名恒为 entry.label */ displayLabel?: string
     }
   | { kind: 'info'; text: string; icon: string; tooltip?: string }
+
+type GroupNode = Extract<TaskExplorerNode, { kind: 'group' }>
+type TaskNode = Extract<TaskExplorerNode, { kind: 'task' }>
 
 const GROUP_LABEL: Record<TaskExplorerGroup, string> = {
   recent: '最近运行',
@@ -142,7 +159,7 @@ function countBucketTasks(bucket: TaskBucket): number {
   return total
 }
 
-/** 分组配置（每次建树时读取，随设置即时生效） */
+/** 分组配置（模型重建时读取一次，随设置变更整体换代） */
 interface GroupingConfig {
   enabled: boolean
   separator: string
@@ -188,9 +205,9 @@ function readGroupingConfig(): GroupingConfig {
  */
 function buildTaskTree(
   entries: readonly WorkspaceTaskEntry[],
-  folder: vscode.WorkspaceFolder
+  folder: vscode.WorkspaceFolder,
+  config: GroupingConfig
 ): TaskExplorerNode[] {
-  const config = readGroupingConfig()
   const root: TaskBucket = { folders: new Map(), tasks: [] }
   for (const entry of entries) {
     const segments = config.enabled
@@ -199,10 +216,10 @@ function buildTaskTree(
     const folderCount = Math.max(0, Math.min(config.maxLevel, segments.length - 1))
     let bucket = root
     for (let i = 0; i < folderCount; i += 1) {
-      let next = bucket.folders.get(segments[i]!)
+      let next = bucket.folders.get(segments[i])
       if (!next) {
         next = { folders: new Map(), tasks: [] }
-        bucket.folders.set(segments[i]!, next)
+        bucket.folders.set(segments[i], next)
       }
       bucket = next
     }
@@ -311,6 +328,87 @@ function buildTaskTooltip(
   return new vscode.MarkdownString(lines.join('\n'))
 }
 
+/* ---------------- 首屏骨架与差分刷新 ---------------- */
+
+/**
+ * 首屏等待上限（毫秒）：`fetchTasks` 在此之内完成则 getChildren 直接带回完整内容；
+ * 超时先交出三组骨架。取值贴近「即时」感知阈值（约 100ms）——快加载场景不闪
+ * 占位，慢加载场景也不至于整段空白。
+ */
+export const FIRST_PAINT_WAIT_MS = 120
+
+const LOADING_TEXT = '正在加载任务…'
+
+/** 首屏骨架里各分组的加载占位（每处独立对象：树按对象身份登记节点） */
+function loadingInfo(): TaskExplorerNode {
+  return { kind: 'info', text: LOADING_TEXT, icon: 'sync~spin' }
+}
+
+function infoNode(text: string, icon: string, tooltip?: string): TaskExplorerNode {
+  return tooltip === undefined
+    ? { kind: 'info', text, icon }
+    : { kind: 'info', text, icon, tooltip }
+}
+
+function resetInfo(): TaskExplorerNode {
+  return infoNode('本地记录已重置', 'warning', '阅读输出通道详情')
+}
+
+/** 分组 children 的内容签名：列表成员或顺序变化才变；任务自身的运行/收藏态不在其中 */
+function nodeSignature(nodes: readonly TaskExplorerNode[]): string {
+  return nodes
+    .map((node) => {
+      if (node.kind === 'task') {
+        return `task:${node.entry.key}`
+      }
+      return node.kind === 'info' ? `info:${node.text}` : node.kind
+    })
+    .join('\u0001')
+}
+
+/** 两个 key 集合的对称差：状态发生翻转的任务（新增或消失都算） */
+function changedKeys(before: ReadonlySet<string>, after: ReadonlySet<string>): string[] {
+  const changed: string[] = []
+  for (const key of before) {
+    if (!after.has(key)) {
+      changed.push(key)
+    }
+  }
+  for (const key of after) {
+    if (!before.has(key)) {
+      changed.push(key)
+    }
+  }
+  return changed
+}
+
+/** 最近运行展示条数（taskNumLastTasks，存 20 展 N；非法值回落 10，并钳制到 1-20） */
+function readRecentLimit(): number {
+  return Math.max(
+    1,
+    Math.min(
+      20,
+      Math.floor(
+        Number(
+          vscode.workspace.getConfiguration(CONFIG.section).get(CONFIG.taskNumLastTasks, 10)
+        ) || 10
+      )
+    )
+  )
+}
+
+/** 特殊分组的默认展开态（taskExpanded.recent / .favorites）；工作区任务组恒展开 */
+function readExpandedByDefault(): Record<TaskExplorerGroup, boolean> {
+  const setting = vscode.workspace
+    .getConfiguration(CONFIG.section)
+    .get<{ recent?: boolean; favorites?: boolean } | undefined>(CONFIG.taskExpanded, undefined)
+  return {
+    recent: setting?.recent !== false,
+    favorites: setting?.favorites !== false,
+    tasks: true,
+  }
+}
+
 export class TaskExplorerTreeProvider
   implements vscode.TreeDataProvider<TaskExplorerNode>, vscode.Disposable
 {
@@ -319,11 +417,35 @@ export class TaskExplorerTreeProvider
   private loadError: string | undefined
   private loaded = false
   private inflight: Promise<void> | undefined
+  /** 在途加载期间又到达的刷新请求：在途结束后补刷一次 */
+  private refreshQueued = false
+  /** 视图已请求过根节点（此后加载完成才需要通知刷新） */
+  private rootRequested = false
+  /** 首屏 getChildren 仍在等待首次加载 */
+  private firstPaintInFlight = false
+  private firstPaintTimer: ReturnType<typeof setTimeout> | undefined
 
-  private readonly groupNodes: Record<TaskExplorerGroup, TaskExplorerNode>
+  private readonly groupNodes: Record<TaskExplorerGroup, GroupNode>
+
+  /** 工作区任务组的直接子节点（folder / file / info）；模型换代时整体替换 */
+  private tasksChildren: TaskExplorerNode[] = []
+  /**
+   * folder / file 节点的 children 缓存：同一代模型内不重复建树。模型换代时整体
+   * 置空——上一代的残留节点不走缓存（兜底路径现建），不会读回旧树
+   */
+  private childrenCache = new WeakMap<TaskExplorerNode, TaskExplorerNode[]>()
+  /** 工作区任务树内的全部任务节点（重建 key 索引用） */
+  private workspaceTaskNodes: TaskNode[] = []
+  /** 任务 key → 树内全部同 key 节点（三个分组都算）：定向刷新的查找表 */
+  private taskNodesByKey = new Map<string, TaskNode[]>()
+  /** 分组默认展开态：模型重建时读一次设置，渲染时不再查配置 */
+  private expandedByDefault: Record<TaskExplorerGroup, boolean> = readExpandedByDefault()
+  /** 上次重建分组时的收藏 / 运行态快照（差分刷新用） */
+  private favoriteKeys: ReadonlySet<string> = new Set()
+  private runningKeys: ReadonlySet<string> = new Set()
 
   private readonly _onDidChangeTreeData = new vscode.EventEmitter<
-    TaskExplorerNode | undefined | void
+    TaskExplorerNode | TaskExplorerNode[] | undefined | void
   >()
   readonly onDidChangeTreeData = this._onDidChangeTreeData.event
 
@@ -334,19 +456,18 @@ export class TaskExplorerTreeProvider
     private readonly status: TaskStatusTracker,
     private readonly output: vscode.OutputChannel
   ) {
+    // 首次加载完成前是首屏骨架：三个分组各带一行加载占位（展开态与加载后一致）
     this.groupNodes = {
-      recent: { kind: 'group', group: 'recent', children: [], count: 0 },
-      favorites: { kind: 'group', group: 'favorites', children: [], count: 0 },
-      tasks: { kind: 'group', group: 'tasks', children: [], count: 0 },
+      recent: { kind: 'group', group: 'recent', children: [loadingInfo()], count: 0 },
+      favorites: { kind: 'group', group: 'favorites', children: [loadingInfo()], count: 0 },
+      tasks: { kind: 'group', group: 'tasks', children: [loadingInfo()], count: 0 },
     }
-    // usage 变化（运行记录/收藏）只重建分组 children；status 变化只影响渲染，
-    // 二者都不重新 fetchTasks（10 方案 §9「运行态与数据刷新解耦」）
     this.subscriptions = [
-      usage.onDidChange(() => this.rebuildGroups()),
-      // status 变化除刷新图标外还影响最近运行组的「运行中置顶」排序 → 重建分组
-      status.onDidChange(() => this.rebuildGroups()),
-      // 树形分组/展示设置即时生效：虚拟文件夹 children 建树时缓存，必须整体
-      // 重建（与 watcher 同路径走单飞 refresh；配置变更是低频操作）
+      // usage 变化（运行记录/收藏）与 status 变化都只重建分组 children、按差分定向
+      // 刷新，都不重新 fetchTasks（10 方案 §9「运行态与数据刷新解耦」）。status 变化
+      // 除刷新图标外还影响最近运行组的「运行中置顶」排序，故同样走分组重建
+      usage.onDidChange(() => this.onStateChanged()),
+      status.onDidChange(() => this.onStateChanged()),
       vscode.workspace.onDidChangeConfiguration((event) => {
         // P3-16：显式枚举本树消费的配置键——不再依赖 `extStarter.task` 前缀
         // 宽松匹配（该前缀并非真实配置键，语义脆弱）
@@ -355,21 +476,42 @@ export class TaskExplorerTreeProvider
             event.affectsConfiguration(`${CONFIG.section}.${key}`)
           )
         ) {
-          void this.refresh()
+          // 展示设置只影响建树与分组渲染：就地重建，不重新 fetchTasks。
+          // 虚拟文件夹 children 建树时缓存，必须整体换代；在途加载结束时会按最新
+          // 设置重建，此时无需重复
+          this.expandedByDefault = readExpandedByDefault()
+          if (this.loaded && !this.inflight) {
+            this.rebuildModel()
+            this.rebuildGroups()
+            this._onDidChangeTreeData.fire()
+          }
         }
       }),
     ]
   }
 
-  /** 重新 fetchTasks；进行中调用复用同一 Promise（单飞，watcher 抖动不叠加） */
-  async refresh(): Promise<void> {
-    if (this.inflight) {
-      return this.inflight
+  // ---------- 加载 ----------
+
+  /**
+   * 重新 fetchTasks。在途期间再次调用不复用旧结果：标记补刷，在途结束后再加载一次
+   * （所有调用方拿到的 Promise 都在补刷完成后才落定）。
+   */
+  refresh(): Promise<void> {
+    this.refreshQueued = true
+    if (!this.inflight) {
+      this.inflight = this.drainRefresh().finally(() => {
+        this.inflight = undefined
+      })
     }
-    this.inflight = this.doLoad().finally(() => {
-      this.inflight = undefined
-    })
     return this.inflight
+  }
+
+  /** 首轮 + 至多一轮补刷：在途期间到达的刷新请求不丢弃 */
+  private async drainRefresh(): Promise<void> {
+    do {
+      this.refreshQueued = false
+      await this.doLoad()
+    } while (this.refreshQueued)
   }
 
   private async doLoad(): Promise<void> {
@@ -382,49 +524,74 @@ export class TaskExplorerTreeProvider
       this.output.appendLine(`[taskExplorer] 任务加载失败：${this.loadError}`)
     }
     this.entryByKey = new Map(this.entries.map((entry) => [entry.key, entry]))
-    this.loaded = true
+    this.rebuildModel()
     this.rebuildGroups()
+    this.loaded = true
+    // 视图手里是骨架或上一代数据 → 整树刷新。首屏仍在等待则由 getChildren 稍后直接
+    // 带回最新内容（免一次冗余刷新）；视图尚未请求过根节点时更无需通知
+    if (this.rootRequested && !this.firstPaintInFlight) {
+      this._onDidChangeTreeData.fire()
+    }
   }
 
-  /** 重建三组 children 并 fire（usage 变化路径；不重新 fetchTasks） */
+  /** 首屏：至多等 {@link FIRST_PAINT_WAIT_MS} 的首次加载；超时先把骨架交给视图 */
+  private async firstPaint(): Promise<void> {
+    this.rootRequested = true
+    this.firstPaintInFlight = true
+    const timeout = new Promise<'timeout'>((resolve) => {
+      this.firstPaintTimer = setTimeout(() => resolve('timeout'), FIRST_PAINT_WAIT_MS)
+    })
+    try {
+      // 已有加载在途时只跟随，不再发起（否则会触发一次多余的补刷）
+      await Promise.race([(this.inflight ?? this.refresh()).then(() => 'loaded'), timeout])
+    } finally {
+      if (this.firstPaintTimer !== undefined) {
+        clearTimeout(this.firstPaintTimer)
+        this.firstPaintTimer = undefined
+      }
+      this.firstPaintInFlight = false
+    }
+  }
+
+  // ---------- 重建 ----------
+
+  /** 模型换代：工作区任务结构随 entries 或分组设置整体重建（全部是新节点对象） */
+  private rebuildModel(): void {
+    this.expandedByDefault = readExpandedByDefault()
+    this.workspaceTaskNodes = []
+    this.childrenCache = new WeakMap()
+    this.tasksChildren = this.buildTasksChildren()
+  }
+
+  /** 重建三组 children（不重新 fetchTasks）：复用同 key 的任务节点、更新计数与状态快照 */
   private rebuildGroups(): void {
-    const recent = this.buildRecentChildren()
-    const favorites = this.buildFavoritesChildren()
-    const tasks = this.buildTasksChildren()
-    this.groupNodes.recent = {
-      kind: 'group',
-      group: 'recent',
-      children: recent,
-      count: recent.filter((node) => node.kind === 'task').length,
-    }
-    this.groupNodes.favorites = {
-      kind: 'group',
-      group: 'favorites',
-      children: favorites,
-      count: favorites.filter((node) => node.kind === 'task').length,
-    }
-    this.groupNodes.tasks = {
-      kind: 'group',
-      group: 'tasks',
-      children: tasks,
-      count: this.entries.length,
-    }
-    this._onDidChangeTreeData.fire()
+    const recent = this.groupNodes.recent
+    const favorites = this.groupNodes.favorites
+    const recentEntries = this.collectRecent()
+    const favoriteEntries = this.collectFavorites()
+    recent.children = [
+      ...(this.usage.wasReset ? [resetInfo()] : []),
+      ...(recentEntries.length > 0
+        ? this.reuseTaskNodes(recent.children, recentEntries)
+        : [infoNode('暂无最近运行的任务', 'info', '运行过的任务会出现在这里')]),
+    ]
+    favorites.children = [
+      ...(this.usage.wasReset ? [resetInfo()] : []),
+      ...(favoriteEntries.length > 0
+        ? this.reuseTaskNodes(favorites.children, favoriteEntries)
+        : [infoNode('暂无收藏的任务', 'info', '点击任务行内的星标收藏')]),
+    ]
+    this.groupNodes.tasks.children = this.tasksChildren
+    recent.count = recentEntries.length
+    favorites.count = favoriteEntries.length
+    this.groupNodes.tasks.count = this.entries.length
+    this.favoriteKeys = new Set(this.usage.getFavorites().map((ref) => taskKeyFromRef(ref)))
+    this.runningKeys = this.status.runningKeys()
+    this.taskNodesByKey = this.indexTaskNodes([recent, favorites])
   }
 
-  /** 匹配不到的 ref 直接隐藏；重置提示 + 空态占位见 10 方案 §7.5。
-   * v2.5：展示条数可配（taskNumLastTasks，存 20 展 N）；运行中的任务置顶
-   * （对齐 vscode-taskexplorer 的 pushToTopOfSpecialFolder 行为）。 */
-  private buildRecentChildren(): TaskExplorerNode[] {
-    const nodes: TaskExplorerNode[] = []
-    if (this.usage.wasReset) {
-      nodes.push({
-        kind: 'info',
-        text: '本地记录已重置',
-        icon: 'warning',
-        tooltip: '阅读输出通道详情',
-      })
-    }
+  /** 最近运行组的任务条目：运行中置顶，其余按 lastRunAt 倒序，再按展示上限截断 */
+  private collectRecent(): WorkspaceTaskEntry[] {
     const matched: WorkspaceTaskEntry[] = []
     for (const ref of this.usage.getRecent()) {
       const entry = this.entryByKey.get(taskKeyFromRef(ref))
@@ -432,118 +599,197 @@ export class TaskExplorerTreeProvider
         matched.push(entry)
       }
     }
-    if (matched.length === 0) {
-      nodes.push({
-        kind: 'info',
-        text: '暂无最近运行的任务',
-        icon: 'info',
-        tooltip: '运行过的任务会出现在这里',
-      })
-      return nodes
-    }
-    // 运行中的置顶（组内保持 lastRunAt 倒序），其余随后；再按展示上限截断
-    const running = matched.filter((entry) => this.status.isRunning(entry.key))
-    const idle = matched.filter((entry) => !this.status.isRunning(entry.key))
-    const limit = Math.max(
-      1,
-      Math.min(
-        20,
-        Math.floor(
-          Number(
-            vscode.workspace.getConfiguration(CONFIG.section).get(CONFIG.taskNumLastTasks, 10)
-          ) || 10
-        )
-      )
-    )
     return [
-      ...nodes,
-      ...[...running, ...idle]
-        .slice(0, limit)
-        .map((entry): TaskExplorerNode => ({ kind: 'task', entry })),
-    ]
+      ...matched.filter((entry) => this.status.isRunning(entry.key)),
+      ...matched.filter((entry) => !this.status.isRunning(entry.key)),
+    ].slice(0, readRecentLimit())
   }
 
-  private buildFavoritesChildren(): TaskExplorerNode[] {
-    const nodes: TaskExplorerNode[] = []
-    if (this.usage.wasReset) {
-      nodes.push({
-        kind: 'info',
-        text: '本地记录已重置',
-        icon: 'warning',
-        tooltip: '阅读输出通道详情',
-      })
-    }
-    const matched = this.usage
+  /** 收藏组的任务条目（匹配不到的 ref 直接隐藏；按任务名排序） */
+  private collectFavorites(): WorkspaceTaskEntry[] {
+    return this.usage
       .getFavorites()
       .map((ref) => this.entryByKey.get(taskKeyFromRef(ref)))
       .filter((entry): entry is WorkspaceTaskEntry => entry !== undefined)
       .sort((a, b) => a.label.localeCompare(b.label, 'zh-Hans-CN'))
-    if (matched.length === 0) {
-      nodes.push({
-        kind: 'info',
-        text: '暂无收藏的任务',
-        icon: 'info',
-        tooltip: '点击任务行内的星标收藏',
-      })
-      return nodes
-    }
-    return [...nodes, ...matched.map((entry): TaskExplorerNode => ({ kind: 'task', entry }))]
   }
 
+  /**
+   * 复用同 key 的既有任务节点对象：对象身份稳定，定向刷新才能命中视图已登记的节点。
+   * 仅当节点持有的是当代 entry 时才复用——fetchTasks 结果换代后 entry 对象全部更新，
+   * 旧节点不得复用（TreeItem.command 必须传 fetchTasks 返回的原始 Task）。
+   */
+  private reuseTaskNodes(
+    previous: readonly TaskExplorerNode[],
+    entries: readonly WorkspaceTaskEntry[]
+  ): TaskNode[] {
+    const existing = new Map<string, TaskNode>()
+    for (const node of previous) {
+      if (node.kind === 'task' && node.entry === this.entryByKey.get(node.entry.key)) {
+        existing.set(node.entry.key, node)
+      }
+    }
+    return entries.map((entry) => existing.get(entry.key) ?? { kind: 'task', entry })
+  }
+
+  /** 任务 key → 树内全部同 key 节点：最近运行 / 收藏两组 + 工作区任务树 */
+  private indexTaskNodes(groups: readonly GroupNode[]): Map<string, TaskNode[]> {
+    const index = new Map<string, TaskNode[]>()
+    const add = (node: TaskNode): void => {
+      const list = index.get(node.entry.key)
+      if (list) {
+        list.push(node)
+      } else {
+        index.set(node.entry.key, [node])
+      }
+    }
+    for (const group of groups) {
+      for (const node of group.children) {
+        if (node.kind === 'task') {
+          add(node)
+        }
+      }
+    }
+    for (const node of this.workspaceTaskNodes) {
+      add(node)
+    }
+    return index
+  }
+
+  /** 匹配不到的 ref 直接隐藏；重置提示 + 空态占位见 10 方案 §7.5。 */
   private buildTasksChildren(): TaskExplorerNode[] {
     if (!vscode.workspace.workspaceFolders || vscode.workspace.workspaceFolders.length === 0) {
-      return [
-        { kind: 'info', text: '未打开工作区文件夹：无法读取 .vscode/tasks.json', icon: 'info' },
-      ]
+      return [infoNode('未打开工作区文件夹：无法读取 .vscode/tasks.json', 'info')]
     }
     if (!vscode.workspace.isTrusted) {
       // fetchTasks 在受限模式下返回 []（信任门禁），必须单独识别才能给出可行动提示
-      return [{ kind: 'info', text: '受限模式下不加载任务：信任工作区后自动刷新', icon: 'shield' }]
+      return [infoNode('受限模式下不加载任务：信任工作区后自动刷新', 'shield')]
     }
     const nodes: TaskExplorerNode[] = []
     if (this.loadError) {
-      nodes.push({
-        kind: 'info',
-        text: `任务加载失败：${this.loadError}`,
-        icon: 'error',
-        tooltip: '已保留上次成功加载的任务列表；查看输出通道了解详情',
-      })
+      nodes.push(
+        infoNode(
+          `任务加载失败：${this.loadError}`,
+          'error',
+          '已保留上次成功加载的任务列表；查看输出通道了解详情'
+        )
+      )
     }
     if (this.entries.length === 0) {
       if (!this.loadError) {
-        nodes.push({ kind: 'info', text: '未在 .vscode/tasks.json 中发现任务', icon: 'info' })
+        nodes.push(infoNode('未在 .vscode/tasks.json 中发现任务', 'info'))
       }
       return nodes
     }
+    const config = readGroupingConfig()
     const folders = vscode.workspace.workspaceFolders
     if (folders.length === 1) {
-      return [...nodes, { kind: 'file', folder: folders[0], entries: this.entries }]
+      return [...nodes, this.createFileNode(folders[0], this.entries, config)]
     }
     // 多根按 workspaceFolders 顺序展示（保持资源管理器顺序），无任务的文件夹不显示
     const groups = groupByFolder(this.entries)
     for (const folder of folders) {
       const entries = groups.get(folder)
       if (entries && entries.length > 0) {
-        nodes.push({ kind: 'folder', folder, entries })
+        const folderNode: TaskExplorerNode = { kind: 'folder', folder, entries }
+        this.childrenCache.set(folderNode, [this.createFileNode(folder, entries, config)])
+        nodes.push(folderNode)
       }
     }
     return nodes
   }
 
-  async getChildren(element?: TaskExplorerNode): Promise<TaskExplorerNode[]> {
-    if (element === undefined && !this.loaded) {
-      await this.refresh() // 首次展开：fetchTasks + 读取 usage，期间 View 自带 loading
+  /** 建 file 节点，并同步建好其虚拟文件夹树（缓存 + 收集任务节点供索引） */
+  private createFileNode(
+    folder: vscode.WorkspaceFolder,
+    entries: WorkspaceTaskEntry[],
+    config: GroupingConfig
+  ): TaskExplorerNode {
+    const fileNode: TaskExplorerNode = { kind: 'file', folder, entries }
+    const tree = buildTaskTree(entries, folder, config)
+    this.childrenCache.set(fileNode, tree)
+    this.collectTaskNodes(tree)
+    return fileNode
+  }
+
+  private collectTaskNodes(nodes: readonly TaskExplorerNode[]): void {
+    for (const node of nodes) {
+      if (node.kind === 'task') {
+        this.workspaceTaskNodes.push(node)
+      } else if (node.kind === 'taskFolder') {
+        this.collectTaskNodes(node.children)
+      }
     }
+  }
+
+  // ---------- 状态变化 → 定向刷新 ----------
+
+  /**
+   * 运行 / 停止 / 收藏 / 最近运行变化：不重新 fetchTasks。重建分组后按差分通知——
+   * 列表（成员或顺序）变化刷新所在分组；仅运行 / 收藏态翻转的任务只刷新其自身节点。
+   */
+  private onStateChanged(): void {
+    if (!this.loaded) {
+      return // 首次加载完成前只有骨架，没有可刷新的内容
+    }
+    const before = {
+      recent: nodeSignature(this.groupNodes.recent.children),
+      favorites: nodeSignature(this.groupNodes.favorites.children),
+      favoriteKeys: this.favoriteKeys,
+      runningKeys: this.runningKeys,
+    }
+    this.rebuildGroups()
+    const targets = new Set<TaskExplorerNode>()
+    if (nodeSignature(this.groupNodes.recent.children) !== before.recent) {
+      targets.add(this.groupNodes.recent)
+    }
+    if (nodeSignature(this.groupNodes.favorites.children) !== before.favorites) {
+      targets.add(this.groupNodes.favorites)
+    }
+    for (const key of [
+      ...changedKeys(before.favoriteKeys, this.favoriteKeys),
+      ...changedKeys(before.runningKeys, this.runningKeys),
+    ]) {
+      for (const node of this.taskNodesByKey.get(key) ?? []) {
+        targets.add(node)
+      }
+    }
+    if (targets.size === 1) {
+      this._onDidChangeTreeData.fire([...targets][0])
+    } else if (targets.size > 1) {
+      this._onDidChangeTreeData.fire([...targets])
+    }
+  }
+
+  // ---------- 树视图协议 ----------
+
+  async getChildren(element?: TaskExplorerNode): Promise<TaskExplorerNode[]> {
     if (element === undefined) {
+      if (!this.loaded) {
+        // 首屏：至多等一小会儿；fetchTasks 慢时先交出骨架（期间 View 标题栏自带进度条）
+        await this.firstPaint()
+      }
       return [this.groupNodes.recent, this.groupNodes.favorites, this.groupNodes.tasks]
     }
     switch (element.kind) {
       case 'group':
         return element.children
-      case 'folder':
+      case 'folder': {
+        const cached = this.childrenCache.get(element)
+        if (cached) {
+          return cached
+        }
+        // 兜底（上一代模型的残留节点）：不缓存、不进索引，只保证可展开
         return [{ kind: 'file', folder: element.folder, entries: element.entries }]
-      case 'file':
-        return buildTaskTree(element.entries, element.folder)
+      }
+      case 'file': {
+        const cached = this.childrenCache.get(element)
+        if (cached) {
+          return cached
+        }
+        // 兜底（上一代模型的残留节点）：不缓存、不进索引，只保证可展开
+        return buildTaskTree(element.entries, element.folder, readGroupingConfig())
+      }
       case 'taskFolder':
         return element.children
       case 'task':
@@ -556,26 +802,19 @@ export class TaskExplorerTreeProvider
     switch (node.kind) {
       case 'group': {
         // 特殊分组默认展开态可配（taskExpanded.recent / .favorites）；工作区任务组恒展开
-        const expandedSetting = vscode.workspace
-          .getConfiguration(CONFIG.section)
-          .get<{ recent?: boolean; favorites?: boolean } | undefined>(
-            CONFIG.taskExpanded,
-            undefined
-          )
-        const expandedByDefault =
-          node.group === 'recent'
-            ? expandedSetting?.recent !== false
-            : node.group === 'favorites'
-              ? expandedSetting?.favorites !== false
-              : true
         const item = new vscode.TreeItem(
           GROUP_LABEL[node.group],
-          expandedByDefault
+          this.expandedByDefault[node.group]
             ? vscode.TreeItemCollapsibleState.Expanded
             : vscode.TreeItemCollapsibleState.Collapsed
         )
         item.iconPath = new vscode.ThemeIcon(GROUP_ICON[node.group])
-        item.description = node.group === 'tasks' ? `${node.count} 个` : `${node.count} 条`
+        // 首屏骨架阶段条数未知：先不显示计数，加载完成后随刷新出现
+        item.description = !this.loaded
+          ? undefined
+          : node.group === 'tasks'
+            ? `${node.count} 个`
+            : `${node.count} 条`
         item.contextValue = GROUP_CONTEXT_VALUE[node.group]
         item.id = `group:${node.group}`
         return item
@@ -653,6 +892,10 @@ export class TaskExplorerTreeProvider
   }
 
   dispose(): void {
+    if (this.firstPaintTimer !== undefined) {
+      clearTimeout(this.firstPaintTimer)
+      this.firstPaintTimer = undefined
+    }
     for (const subscription of this.subscriptions) {
       subscription.dispose()
     }

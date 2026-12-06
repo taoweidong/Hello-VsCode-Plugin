@@ -35,6 +35,18 @@ export class TaskStatusTracker implements vscode.Disposable {
   }
 
   /**
+   * 当前全部活动执行对应的任务 key 集合（同样以 `taskExecutions` 实时扫描为准）。
+   * 树 provider 用前后两次快照差分出运行态变化的任务，只刷新这些任务节点。
+   */
+  runningKeys(): ReadonlySet<string> {
+    const keys = new Set<string>()
+    for (const execution of vscode.tasks.taskExecutions) {
+      keys.add(taskKey(execution.task))
+    }
+    return keys
+  }
+
+  /**
    * 终止匹配 key 的全部 TaskExecution，返回匹配数量（含 terminate 抛错的执行）。
    * 运行中的依赖任务是否随之结束由引擎决定（API 无法枚举依赖）。
    */

@@ -3,19 +3,22 @@
  * 页面骨架（docs/需求与优化方案/04 §4.11 / §5 布局模式）：
  * header（标题 1.3em/600 + 副标题 muted + 底部 1px 分隔）+ 内容区 + actions（右对齐）。
  * width 变体：form 560px / settings 720px / wizard 960px / full 全宽。
+ * layout 变体：page（默认）内容自然撑高、整页滚动；fill 骨架占满视口高度，内容区是
+ * 可收缩的纵向 flex 容器——供数据页固定工具栏 / 表头 / 分页、仅数据区滚动。
  */
 withDefaults(
   defineProps<{
     title: string
     subtitle?: string
     width?: 'form' | 'settings' | 'wizard' | 'full'
+    layout?: 'page' | 'fill'
   }>(),
-  { width: 'form' }
+  { width: 'form', layout: 'page' }
 )
 </script>
 
 <template>
-  <div class="app-shell">
+  <div class="app-shell" :class="{ 'app-shell--fill': layout === 'fill' }">
     <header class="app-shell__header">
       <div class="app-shell__heading">
         <h1 class="app-shell__title">{{ title }}</h1>
@@ -25,7 +28,10 @@ withDefaults(
         <slot name="actions"></slot>
       </div>
     </header>
-    <main class="app-shell__main" :class="`app-shell__main--${width}`">
+    <main
+      class="app-shell__main"
+      :class="[`app-shell__main--${width}`, `app-shell__main--layout-${layout}`]"
+    >
       <slot></slot>
     </main>
   </div>
@@ -70,6 +76,8 @@ withDefaults(
   align-items: center;
   gap: var(--ui-space-2);
   margin-left: auto;
+  /* 操作区不参与收缩：窄面板下由标题 / 副标题让位，主按钮不被挤压 */
+  flex: none;
 }
 
 .app-shell__main {
@@ -106,5 +114,23 @@ withDefaults(
 
 .app-shell__main--full {
   max-width: none;
+}
+
+/* layout=fill：骨架占满视口高度，header 不收缩，内容区成为可收缩的纵向 flex 容器
+   （数据页把「可滚动」下放给数据区；内容连最小高度都放不下时仍由内容区兜底滚动） */
+.app-shell--fill {
+  height: 100vh;
+}
+
+.app-shell--fill .app-shell__header {
+  flex: none;
+}
+
+.app-shell__main--layout-fill {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
 }
 </style>

@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import type { TaskBuildTypeWire, TaskItemStatusWire, TaskItemWire } from '../../protocol'
-import VBadge from '../../ui/VBadge.vue'
 import VButton from '../../ui/VButton.vue'
 import VEmptyState from '../../ui/VEmptyState.vue'
 import VLoading from '../../ui/VLoading.vue'
 import VToolbar from '../../ui/VToolbar.vue'
+import { iconClass } from '../../ui/iconNames'
 import type { TwoStepConfirm } from '../../composables/useTwoStepConfirm'
 
 /**
@@ -15,6 +15,11 @@ import type { TwoStepConfirm } from '../../composables/useTwoStepConfirm'
  *
  * P3-18：每页条数下拉只在查询区一份，分页区不再重复渲染；
  * P3-19：布防行以单次判别渲染确认态按钮（v-if 分支取代同行三次 isArmed 调用）。
+ *
+ * 布局（v5.1.5）：卡片在 fill 骨架的内容区里占满查询区以下的剩余高度——表头吸顶、
+ * 分页常驻（位置不随行数增减），只有数据行滚动；无数据行时占位在数据区垂直居中。
+ * 页面级反馈条并入表头栏，出现 / 消失不会上下推移表格。总条数只在分页栏出现一次
+ * （表头不再重复放计数徽标）；表头的「加载中…」仅用于已有数据行时的后台刷新。
  */
 
 defineProps<{
@@ -27,6 +32,8 @@ defineProps<{
   canNext: boolean
   /** 行内两段式布防确认状态（页面层 useTwoStepConfirm 实例）。 */
   deleteConfirm: TwoStepConfirm
+  /** 页面级反馈（保存成功 / 宿主错误）：显示在表头栏，不另占一行。 */
+  feedback?: { kind: 'success' | 'error'; text: string } | null
 }>()
 
 const emit = defineEmits<{
@@ -64,15 +71,31 @@ function progressWidth(task: TaskItemWire): string {
   <section class="task-table-card" aria-label="任务数据表格">
     <div class="task-table-head">
       <h2 class="task-table-title">任务列表</h2>
-      <VBadge :label="`共 ${total} 条`" />
-      <span v-if="loading" class="task-table-loading">
-        <VLoading label="加载中…" />
-      </span>
+      <div class="task-table-head__trailing">
+        <!-- 反馈条固定在表头栏：出现 / 消失不改变卡片高度（超长文案截断，全文见 title） -->
+        <p
+          v-if="feedback"
+          class="task-feedback"
+          :class="`task-feedback--${feedback.kind}`"
+          :title="feedback.text"
+          role="status"
+        >
+          <span
+            :class="iconClass(feedback.kind === 'success' ? 'check' : 'error')"
+            aria-hidden="true"
+          ></span>
+          <span class="task-feedback__text">{{ feedback.text }}</span>
+        </p>
+        <!-- 表头的「加载中…」只用于已有数据行时的后台刷新；首屏的数据区已有加载占位 -->
+        <span v-if="loading && items.length > 0" class="task-table-loading">
+          <VLoading label="加载中…" />
+        </span>
+      </div>
     </div>
 
-    <!-- 横向滚动容器：八列表格在窄面板下保列宽可读，宁滚不挤 -->
+    <!-- 数据区：卡片内唯一可伸缩的区域——表头吸顶、分页常驻，仅数据行滚动；窄面板下横向滚动 -->
     <div class="task-table-scroll">
-      <table class="task-table">
+      <table class="task-table" :class="{ 'task-table--state': items.length === 0 }">
         <thead>
           <tr>
             <th scope="col">任务名称</th>
@@ -171,22 +194,27 @@ function progressWidth(task: TaskItemWire): string {
       </table>
     </div>
 
-    <!-- 分页（P3-18：每页条数下拉唯一一份在查询区，此处不再重复） -->
+    <!-- 分页（P3-18：每页条数下拉唯一一份在查询区，此处不再重复）：
+         左侧位置说明、右侧翻页，与标题栏主按钮同靠右缘 -->
     <nav class="task-pagination" aria-label="分页">
-      <span class="task-pagination__info">
+      <!-- 首屏数据未到时不显示「共 0 条」：占位保持栏高与换行形态，数据到达时不跳动 -->
+      <span v-if="loading && items.length === 0" class="task-pagination__info" aria-hidden="true">
+        &nbsp;
+      </span>
+      <span v-else class="task-pagination__info">
         第 {{ page }} / {{ totalPages }} 页 · 共 {{ total }} 条
       </span>
-      <VToolbar label="分页导航">
+      <VToolbar label="分页导航" class="task-pagination__nav">
         <VButton
           variant="icon"
-          icon="arrowUp"
+          icon="chevronLeft"
           title="上一页"
           :disabled="!canPrev"
           @click="emit('gotoPage', page - 1)"
         />
         <VButton
           variant="icon"
-          icon="arrowDown"
+          icon="chevronRight"
           title="下一页"
           :disabled="!canNext"
           @click="emit('gotoPage', page + 1)"
@@ -198,54 +226,99 @@ function progressWidth(task: TaskItemWire): string {
 
 <style scoped>
 .task-table-card {
+  display: flex;
+  flex-direction: column;
+  /* fill 骨架内占满查询区以下的剩余高度：分页栏位置在翻页（末页行数更少）、轮询刷新、
+     改每页条数时保持不动，滚动始终只发生在数据区。面板矮到连最小高度都放不下时，
+     由外层内容区兜底滚动 */
+  flex: 1 1 auto;
+  min-height: var(--ui-task-table-min-height);
+  overflow: hidden;
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius);
   background: var(--ui-surface);
-  overflow: hidden;
 }
 
 .task-table-head {
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--ui-space-2);
+  min-width: 0;
   padding: var(--ui-space-2) var(--ui-space-3);
   border-bottom: 1px solid var(--ui-border);
+}
+
+.task-table-head__trailing {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  min-width: 0;
+  margin-left: auto;
 }
 
 .task-table-title {
   margin: 0;
   font-size: 1em;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .task-table-loading {
-  margin-left: auto;
+  flex: none;
+}
+
+.task-feedback {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ui-space-1);
+  min-width: 0;
+  margin: 0;
+  font-size: 0.9em;
+}
+
+.task-feedback__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-feedback--success {
+  color: var(--ui-success);
+}
+
+.task-feedback--error {
+  color: var(--ui-error);
 }
 
 .task-table-scroll {
-  overflow-x: auto;
+  /* 卡片内唯一可伸缩的区域：表头吸顶 + 分页常驻，仅数据行滚动 */
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
 }
 
 .task-table {
   width: 100%;
   min-width: var(--ui-task-table-min-width);
-  border-collapse: collapse;
+  /* separate（间距 0）：吸顶表头的下边框随单元格一起固定，collapse 的边框会随滚动丢失 */
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: 0.92em;
 }
 
 .task-table thead th {
   position: sticky;
   top: 0;
-  text-align: left;
-  padding: var(--ui-space-2) var(--ui-space-3);
+  padding: var(--ui-space-1) var(--ui-space-3);
   border-bottom: 1px solid var(--ui-border);
-  background: var(--ui-surface-alt, var(--ui-surface));
+  background: var(--ui-surface);
   font-weight: 600;
+  text-align: left;
   white-space: nowrap;
 }
-
 .task-table tbody td {
-  padding: var(--ui-space-2) var(--ui-space-3);
+  padding: var(--ui-space-1) var(--ui-space-3);
   border-bottom: 1px solid var(--ui-border);
   vertical-align: middle;
 }
@@ -254,6 +327,15 @@ function progressWidth(task: TaskItemWire): string {
   /* 第五轮：原 --ui-space-8 未登记，var() 静默失效导致 padding 归零——改既有刻度 */
   padding: var(--ui-space-6) var(--ui-space-3) !important;
   text-align: center;
+}
+
+/* 无数据行（加载占位 / 空态）时表格撑满数据区，占位内容在面板里垂直居中 */
+.task-table--state {
+  height: 100%;
+}
+
+.task-table--state .task-table__placeholder {
+  vertical-align: middle;
 }
 
 .task-row:hover {
@@ -278,7 +360,7 @@ function progressWidth(task: TaskItemWire): string {
 }
 
 .task-row__message-text {
-  color: var(--ui-error, var(--ui-fg));
+  color: var(--ui-error);
 }
 
 .task-row__notes.muted {
@@ -286,6 +368,8 @@ function progressWidth(task: TaskItemWire): string {
 }
 
 .task-row__actions {
+  /* 行内是 22px 图标按钮：行高不再被正文行高撑出基线空隙 */
+  line-height: 1;
   white-space: nowrap;
   text-align: right;
 }
@@ -298,6 +382,8 @@ function progressWidth(task: TaskItemWire): string {
   display: inline-flex;
   align-items: center;
   gap: var(--ui-space-1);
+  /* 窄面板下列被压窄时标签文字也不竖排（成/功） */
+  white-space: nowrap;
   padding: var(--ui-task-status-pad-y) var(--ui-space-1);
   border-radius: var(--ui-radius);
   background: var(--ui-surface-hover);
@@ -332,6 +418,17 @@ function progressWidth(task: TaskItemWire): string {
   }
 }
 
+/* 与 VLoading / VButton 同口径：系统开启减少动效时停止脉冲与进度过渡，状态仍由文字表达 */
+@media (prefers-reduced-motion: reduce) {
+  .task-status--running::before {
+    animation: none;
+  }
+
+  .task-progress__bar {
+    transition: none;
+  }
+}
+
 .task-progress {
   display: inline-flex;
   align-items: center;
@@ -356,15 +453,19 @@ function progressWidth(task: TaskItemWire): string {
 
 .task-pagination {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
-  align-items: center;
   gap: var(--ui-space-3);
+  align-items: center;
   padding: var(--ui-space-2) var(--ui-space-3);
   border-top: 1px solid var(--ui-border);
 }
 
 .task-pagination__info {
-  margin-left: auto;
   color: var(--ui-fg-muted);
+}
+
+.task-pagination__nav {
+  margin-left: auto;
 }
 </style>

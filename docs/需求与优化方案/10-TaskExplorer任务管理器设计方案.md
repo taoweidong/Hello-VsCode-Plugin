@@ -444,7 +444,15 @@ export type TaskExplorerNode =
   | { kind: 'info'; text: string; icon: string; tooltip?: string }
 ```
 
-三个 `group` 节点由 provider 持有**固定实例**（只在刷新时替换 `children`），因此刷新后展开状态不丢；`folder` / `file` / `task` / `info` 每次加载重建。所有变更统一通过 `_onDidChangeTreeData.fire()`。
+三个 `group` 节点由 provider 持有**固定实例**（只在刷新时替换 `children`），因此刷新后展开状态不丢；构造时即为**首屏骨架**——三组各带一行「正在加载任务…」占位，首次加载完成前视图不会空白。
+
+节点重建粒度（v5.1.5）：
+
+- `folder` / `file` / 虚拟文件夹节点在**模型换代**时重建（`fetchTasks` 完成，或分组展示设置变化），同一代内 children 建树时缓存、重复展开不重建；
+- 最近运行 / 收藏两组的 `task` 节点在同一代内**复用同 key 的节点对象**（`entry` 仍是当代对象才复用——`TreeItem.command` 必须传 `fetchTasks` 返回的原始 Task）；
+- `info` 每次重建。
+
+变更统一经 `_onDidChangeTreeData.fire(...)` 通知：整树刷新 `fire()`，定向刷新 `fire(node)` / `fire([node, ...])`（§9）。VS Code 按**对象身份**定位定向刷新的节点（未知节点静默跳过），这也是任务节点必须复用对象的原因。
 
 所有 `TreeItem` 额外设置稳定 `id`（`group:recent` / `folder:${uri}` / `file:${uri}` / `task:${key}`），用于刷新后尽量保持展开与选中状态；`id` 只要求树内唯一，不参与任务匹配。
 
@@ -539,14 +547,14 @@ export type TaskExplorerNode =
 ### 7.6 运行态
 
 - `getTreeItem` 时实时查询 `status.isRunning(entry.key)`，决定 `contextValue` 与图标，不缓存布尔值。
-- `TaskStatusTracker` 在 `onDidStartTask` / `onDidEndTask` 后 100ms 去抖发一次 `onDidChange`，provider 收到后仅 `fire()`（不重新 `fetchTasks`），保证依赖任务启动/结束时也能刷新。
+- `TaskStatusTracker` 在 `onDidStartTask` / `onDidEndTask` 后 100ms 去抖发一次 `onDidChange`，provider 收到后不重新 `fetchTasks`，按差分**定向刷新**（§9），保证依赖任务启动/结束时也能刷新。
 - 依赖任务的执行同样是 `taskExecutions` 中的条目，若依赖也在视图中，会一并显示转圈；这是期望行为（可观察到「先跑依赖」）。
 - 最近运行/收藏中的任务节点与工作区任务中的同 key 节点共享运行态判断，三处显示一致。
 
 ### 7.7 收藏与最近运行的显示规则
 
 - provider 加载后维护 `entryByKey: Map<string, WorkspaceTaskEntry>`；两个分组按 `TaskRef` 拼 key，在 map 中查找，**只渲染匹配到的任务**。
-- 最近运行：按 `lastRunAt` 倒序，同 key 去重（存储层已去重），最多展示 10 条；每次运行成功后由 store 事件触发 `fire()`，不重新 `fetchTasks`。
+- 最近运行：按 `lastRunAt` 倒序，同 key 去重（存储层已去重），最多展示 10 条；每次运行成功后由 store 事件触发定向刷新（§9），不重新 `fetchTasks`。
 - 收藏：按 `entry.label` 排序；任务名变更（key 变化）后旧收藏失配、隐藏保留；用户重新收藏新 key 后两条并存（旧条目不可见，P2 提供清理入口）。
 - 组 `description` 用**匹配到的数量**（不是存储条数），避免展示不可操作条目；工具提示说明「有 N 条历史记录暂不可用」可选（P2）。
 - 同一任务同时出现在三个分组是**预期行为**，不做跨分区去重；三处的运行/收藏/定位行为完全一致。
@@ -661,22 +669,27 @@ async locate(arg: unknown): Promise<void> {
 
 ## 9. 刷新与生命周期
 
-| 事件                                      | 处理                                                                            |
-| ----------------------------------------- | ------------------------------------------------------------------------------- |
-| 首次展开 / `getChildren(undefined)`       | `ensureLoaded()` → 一次 `fetchTasks` + 读取 usage；期间 View 自带 loading       |
-| `.vscode/tasks.json` create/change/delete | `createFileSystemWatcher('**/.vscode/tasks.json')` → 300ms 去抖 → 重新加载      |
-| 手动「刷新任务列表」                      | 清空去抖队列并立即重新加载                                                      |
-| `onDidChangeWorkspaceFolders`             | 立即重新加载（多根增删）                                                        |
-| `onDidGrantWorkspaceTrust`                | 立即重新加载（受限模式 → 正常）                                                 |
-| `onDidStartTask` / `onDidEndTask`         | 只刷新运行态（100ms 去抖），不重新 `fetchTasks`                                 |
-| 本扩展运行成功                            | `usage.recordRun(ref)` → usage 事件 → provider `fire()`，不重新 `fetchTasks`    |
-| 收藏/取消收藏、清空最近运行               | usage 写 `workspaceState` → usage 事件 → provider `fire()`，不重新 `fetchTasks` |
-| `dispose()`                               | 停 watcher、清 timer、dispose tracker/provider/usage emitter、取消进行中的加载  |
+| 事件                                      | 处理                                                                                                                                     |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 首次展开 / `getChildren(undefined)`       | 首屏骨架：`refresh()`（一次 `fetchTasks` + 读取 usage），至多等 120ms；超时先把三组各一行「正在加载任务…」交给视图，加载完成后再整树刷新 |
+| `.vscode/tasks.json` create/change/delete | `createFileSystemWatcher('**/.vscode/tasks.json')` → 300ms 去抖 → 重新加载                                                               |
+| 手动「刷新任务列表」                      | 清空去抖队列并立即重新加载                                                                                                               |
+| `onDidChangeWorkspaceFolders`             | 立即重新加载（多根增删）                                                                                                                 |
+| `onDidGrantWorkspaceTrust`                | 立即重新加载（受限模式 → 正常）                                                                                                          |
+| 分组 / 默认展开 / 最近运行条数设置变化    | 就地重建并整树刷新，**不重新 `fetchTasks`**                                                                                              |     |
+| `onDidStartTask` / `onDidEndTask`         | 只刷新运行态（100ms 去抖）：差分定向刷新，不重新 `fetchTasks`                                                                            |
+| 本扩展运行成功                            | `usage.recordRun(ref)` → usage 事件 → 差分定向刷新，不重新 `fetchTasks`                                                                  |
+| 收藏/取消收藏、清空最近运行               | usage 写 `workspaceState` → usage 事件 → 差分定向刷新，不重新 `fetchTasks`                                                               |
+| `dispose()`                               | 停 watcher、清 timer、dispose tracker/provider/usage emitter、取消进行中的加载                                                           |
 
 实现要点：
 
-- **单飞（in-flight 合并）**：`refresh()` 若已有进行中的 Promise 则复用，避免 watcher 抖动叠加请求；完成后置空。
-- **运行态与数据刷新解耦**：`fetchTasks` 只在首次加载、watcher、工作区/信任变化、手动刷新时调用；运行开始/结束、收藏、清空最近只触发 tree fire。
+- **单飞 + 尾随补刷**：`refresh()` 若已有进行中的 Promise 则跟随它，避免 watcher 抖动叠加请求；在途期间到达的刷新请求**不丢弃**——标记后在在途结束后补刷一轮（所有调用方拿到的 Promise 在补刷完成后才落定，手动刷新不会读回旧 tasks.json）。
+- **首屏骨架（v5.1.5）**：`getChildren(undefined)` 至多等 120ms（`FIRST_PAINT_WAIT_MS`）的首次加载；超时先把三组骨架（各一行「正在加载任务…」+ `sync~spin`）交给视图，加载完成后再 `fire()` 整树刷新。首屏仍在等待时加载完成则不再 `fire()`——稍后 `getChildren` 会直接带回最新内容，省一次冗余刷新。
+- **差分定向刷新（v5.1.5）**：usage / status 变化只重建两个特殊分组的 `children`，再与上一次的快照求差——分组成员或顺序变了刷新该分组节点；仅运行 / 收藏态翻转的任务只刷新其同 key 的全部节点（`fire(node)` 或 `fire([nodes])`），不再整树 `fire()`。首次加载完成前只有骨架、没有可刷新的内容，直接返回。
+- **展示设置就地重建**：`TASK_TREE_CONFIG_KEYS` 命中的设置变化只影响建树与分组渲染，直接重建并 `fire()`，不重新 `fetchTasks`（加载在途时由在途加载收尾重建，不重复）。
+- **视图侧合并（宿主行为，源码 `treeView.ts` / `extHostTreeViews.ts` 核对）**：`onDidChangeTreeData` 在视图侧按 200ms 去抖合并，一次任务启动触发的多个事件通常只重绘一次；定向刷新会清空该节点整棵子树的缓存，故只对分组节点与叶子任务节点使用，不对 `file` / 虚拟文件夹节点定向刷新。
+- **运行态与数据刷新解耦**：`fetchTasks` 只在首次加载、watcher、工作区/信任变化、手动刷新时调用；运行开始/结束、收藏、清空最近只触发差分定向刷新，展示设置变化就地重建——都不重新 `fetchTasks`。
 - **usage 读取时机**：首次 `ensureLoaded` 读取一次 `workspaceState`；之后由 `TaskUsageStore.onDidChange` 驱动，不重复读 memento。
 - **失败保留旧数据**：加载失败时保留上次成功结果，置 `error` 并显示错误 info 节点；下次成功自动恢复（与 `BuildTasksTreeProvider` 行为一致）。
 - **不做轮询**：任务列表是静态配置，watcher 足够；运行态由事件驱动，无 3s 轮询（区别于构建任务视图）。
@@ -833,15 +846,15 @@ export const STORAGE = {
 
 ### 11.2 单测矩阵
 
-| 文件                               | 覆盖点                     | 关键用例                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ---------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `taskSource.spec.ts`               | 过滤/排序/分组/key         | ① `source='Workspace'` + `WorkspaceFolder` scope → 保留；② 扩展 provider 任务（source='npm'）→ 排除；③ 用户级任务（scope=`TaskScope.Workspace`）→ 排除；④ `.code-workspace` 任务 → 排除；⑤ 同根同名不同任务不互相覆盖；⑥ 多根同名任务 key 不同；⑦ 按文件夹/任务名排序；⑧ `taskRef`/`taskKeyFromRef` 互逆                                                                                                                                                                                                                 |
-| `taskUsageStore.spec.ts`           | 持久化/校验/上限/事件      | ① 空 memento → 空结构；② 合法结构读取；③ 版本不符 → 重置并告警；④ 元素字段缺失/类型错误 → 丢弃该条；⑤ favorites 按 key 去重；⑥ recent 按 key 去重保留最新并倒序；⑦ recordRun 置顶 + 同一秒多次；⑧ recent 写入上限 20；⑨ addFavorite 重复返回 false；⑩ removeFavorite 命中/未命中；⑪ clearRecent 不影响 favorites；⑫ update 抛错 → 内存仍生效 + 输出通道；⑬ onDidChange 次数；⑭ dispose 后不再 fire                                                                                                                       |
-| `tasksJsonLocator.spec.ts`         | JSONC 扫描定位             | ① 简单 `"label": "build"`；② 前后有注释；③ 命令字符串内含 `label` 字样不误命中；④ 转义引号/反斜杠；⑤ `\uXXXX` 解码；⑥ 重复 label 取第一个；⑦ 缺失 label → undefined；⑧ 截断/非法 JSON 不抛异常；⑨ BOM 开头；⑩ 尾逗号；⑪ label 键与值跨行/多余空白                                                                                                                                                                                                                                                                        |
-| `taskStatusTracker.spec.ts`        | 事件/扫描/终止             | ① 开始事件 100ms 后触发一次变更（fake timers）；② 结束事件触发；③ `isRunning` 命中/不命中；④ 同根同名但不同文件夹不误判；⑤ 多个执行全部终止；⑥ `terminate` 抛错被吞并继续；⑦ `dispose` 后不再响应事件；⑧ 重复事件只发一次                                                                                                                                                                                                                                                                                                |
-| `taskExplorerTreeProvider.spec.ts` | 三组/节点/空态/运行/收藏态 | ① 根节点顺序 = 最近运行、收藏、工作区任务；② 三组空态 info；③ 最近运行按时间倒序、最多 10 条；④ 收藏按名称排序；⑤ 失效 ref 隐藏且收藏保留；⑥ 单根 file→task；⑦ 多根 folder→file→task；⑧ 四种 contextValue 组合；⑨ 运行态图标；⑩ file/folder 的 openTasksJson 参数；⑪ 加载失败保留旧数据 + error info；⑫ 任务 command 参数为原始 `Task`；⑬ fire 不重新 fetch；⑭ dispose 幂等                                                                                                                                              |
-| `taskExplorerController.spec.ts`   | 编排/刷新/运行/定位/收藏   | ① watcher change 300ms 去抖只刷新一次；② 手动刷新清空队列并立即执行；③ workspaceFolders 变化刷新；④ 授予信任刷新；⑤ `run` 未信任 → 警告且不执行；⑥ `run` 成功 → executeTask + recordRun；⑦ `run` 失败 → 通知 + 不 recordRun；⑧ `run` 无参提示；⑨ `stop` 无匹配提示、有匹配 terminate；⑩ 定位命中 → 打开并带 selection/reveal；⑪ 定位未命中 → 打开顶部 + 警告；⑫ 文件不存在提示；⑬ 收藏/取消收藏委托 store；⑭ 清空最近需模态确认（取消不写）；⑮ 单根/多根/文件不存在三种 `openTasksJson`；⑯ `dispose` 释放 watcher 与监听 |
-| `taskExplorerCommands.spec.ts`     | 命令注册/委托              | ① 8 个命令均注册；② 刷新/运行/停止/定位/收藏/取消收藏/清空/打开逐条委托；③ 带参命令无参调用给提示                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| 文件                               | 覆盖点                     | 关键用例                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ---------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `taskSource.spec.ts`               | 过滤/排序/分组/key         | ① `source='Workspace'` + `WorkspaceFolder` scope → 保留；② 扩展 provider 任务（source='npm'）→ 排除；③ 用户级任务（scope=`TaskScope.Workspace`）→ 排除；④ `.code-workspace` 任务 → 排除；⑤ 同根同名不同任务不互相覆盖；⑥ 多根同名任务 key 不同；⑦ 按文件夹/任务名排序；⑧ `taskRef`/`taskKeyFromRef` 互逆                                                                                                                                                                                                                                                                                                            |
+| `taskUsageStore.spec.ts`           | 持久化/校验/上限/事件      | ① 空 memento → 空结构；② 合法结构读取；③ 版本不符 → 重置并告警；④ 元素字段缺失/类型错误 → 丢弃该条；⑤ favorites 按 key 去重；⑥ recent 按 key 去重保留最新并倒序；⑦ recordRun 置顶 + 同一秒多次；⑧ recent 写入上限 20；⑨ addFavorite 重复返回 false；⑩ removeFavorite 命中/未命中；⑪ clearRecent 不影响 favorites；⑫ update 抛错 → 内存仍生效 + 输出通道；⑬ onDidChange 次数；⑭ dispose 后不再 fire                                                                                                                                                                                                                  |
+| `tasksJsonLocator.spec.ts`         | JSONC 扫描定位             | ① 简单 `"label": "build"`；② 前后有注释；③ 命令字符串内含 `label` 字样不误命中；④ 转义引号/反斜杠；⑤ `\uXXXX` 解码；⑥ 重复 label 取第一个；⑦ 缺失 label → undefined；⑧ 截断/非法 JSON 不抛异常；⑨ BOM 开头；⑩ 尾逗号；⑪ label 键与值跨行/多余空白                                                                                                                                                                                                                                                                                                                                                                   |
+| `taskStatusTracker.spec.ts`        | 事件/扫描/终止             | ① 开始事件 100ms 后触发一次变更（fake timers）；② 结束事件触发；③ `isRunning` 命中/不命中；④ 同根同名但不同文件夹不误判；⑤ 多个执行全部终止；⑥ `terminate` 抛错被吞并继续；⑦ `dispose` 后不再响应事件；⑧ 重复事件只发一次                                                                                                                                                                                                                                                                                                                                                                                           |
+| `taskExplorerTreeProvider.spec.ts` | 三组/节点/空态/运行/收藏态 | ① 根节点顺序 = 最近运行、收藏、工作区任务；② 三组空态 info；③ 最近运行按时间倒序、最多 10 条；④ 收藏按名称排序；⑤ 失效 ref 隐藏且收藏保留；⑥ 单根 file→task；⑦ 多根 folder→file→task；⑧ 四种 contextValue 组合；⑨ 运行态图标；⑩ file/folder 的 openTasksJson 参数；⑪ 加载失败保留旧数据 + error info；⑫ 任务 command 参数为原始 `Task`；⑬ fire 不重新 fetch；⑭ dispose 幂等；⑮ 首屏骨架与加载时序（120ms 内直接出完整内容 / 超时先出骨架 / 在途刷新尾随补刷 / 视图未请求根节点时不发通知）；⑯ 差分定向刷新（列表变化只刷新分组、运行态变化只刷新该任务节点、无关任务不产生通知）；⑰ 设置变化就地重建不 `fetchTasks` |
+| `taskExplorerController.spec.ts`   | 编排/刷新/运行/定位/收藏   | ① watcher change 300ms 去抖只刷新一次；② 手动刷新清空队列并立即执行；③ workspaceFolders 变化刷新；④ 授予信任刷新；⑤ `run` 未信任 → 警告且不执行；⑥ `run` 成功 → executeTask + recordRun；⑦ `run` 失败 → 通知 + 不 recordRun；⑧ `run` 无参提示；⑨ `stop` 无匹配提示、有匹配 terminate；⑩ 定位命中 → 打开并带 selection/reveal；⑪ 定位未命中 → 打开顶部 + 警告；⑫ 文件不存在提示；⑬ 收藏/取消收藏委托 store；⑭ 清空最近需模态确认（取消不写）；⑮ 单根/多根/文件不存在三种 `openTasksJson`；⑯ `dispose` 释放 watcher 与监听                                                                                            |
+| `taskExplorerCommands.spec.ts`     | 命令注册/委托              | ① 8 个命令均注册；② 刷新/运行/停止/定位/收藏/取消收藏/清空/打开逐条委托；③ 带参命令无参调用给提示                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 预计新增 ~70 个用例；新增模块行覆盖率目标 ≥ 90%（门禁第 7 步会强制全仓阈值）。
 

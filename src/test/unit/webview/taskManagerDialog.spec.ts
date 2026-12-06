@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import TaskDialog from '../../../webview/apps/taskManager/TaskDialog.vue'
 import type { FormField } from '../../../webview/formSchema'
@@ -89,5 +89,121 @@ describe('TaskDialog：事件上行', () => {
       .find((button) => button.text().includes('取消'))
       ?.trigger('click')
     expect(wrapper.emitted('cancel')).toHaveLength(1)
+  })
+})
+
+describe('TaskDialog：键盘与焦点（v5.1.5，04 §4.10 打开聚焦首字段 / Esc 取消）', () => {
+  const nameInput = () => wrapper!.find('input[placeholder^="如 主干每日构建"]')
+  const saveButton = () =>
+    wrapper!.findAll('button').find((button) => button.text().includes('保存'))
+
+  /**
+   * 焦点行为依赖真实文档，必须挂到 document 上。本文件由宿主侧 tsconfig（lib 仅
+   * ES2022，无 DOM）做类型检查，不能直接写 `document` / `HTMLElement`：这里按结构化
+   * 类型经 globalThis 取 jsdom 提供的最小 DOM 面。
+   */
+  interface Focusable {
+    focus(): void
+    isConnected: boolean
+  }
+  interface TestNode extends Focusable {
+    appendChild(node: unknown): unknown
+    remove(): void
+  }
+  interface TestDocument {
+    activeElement: Focusable | null
+    body: TestNode
+    createElement(tag: string): TestNode
+  }
+  const doc = (): TestDocument => (globalThis as unknown as { document: TestDocument }).document
+
+  /** 取控件元素；未渲染直接抛错，不让缺失被 optional chaining 掩盖成 undefined 断言 */
+  const focusable = (element: unknown): Focusable => {
+    if (!element) {
+      throw new Error('控件未渲染')
+    }
+    return element as Focusable
+  }
+  const saveAction = (): Focusable => focusable(saveButton()?.element)
+
+  function mountAttached(overrides: Record<string, unknown> = {}): VueWrapper {
+    wrapper = mount(TaskDialog, { props: baseProps(overrides), attachTo: doc().body })
+    return wrapper
+  }
+
+  it('打开即聚焦首个字段', async () => {
+    mountAttached()
+    await flushPromises()
+    expect(doc().activeElement).toBe(nameInput().element)
+  })
+
+  it('Esc 在表单内只发一次 cancel；焦点落在底部按钮上时同样可关框', async () => {
+    const w = mountAttached()
+    await flushPromises()
+    await nameInput().trigger('keydown', { key: 'Escape' })
+    expect(w.emitted('cancel')).toHaveLength(1) // 不与 SchemaForm 自身的 Esc 处理重复
+    saveAction().focus()
+    await saveButton()?.trigger('keydown', { key: 'Escape' })
+    expect(w.emitted('cancel')).toHaveLength(2)
+  })
+
+  it('保存中 Esc 不关框', async () => {
+    const w = mountAttached({ saving: true })
+    await flushPromises()
+    await nameInput().trigger('keydown', { key: 'Escape' })
+    expect(w.emitted('cancel')).toBeUndefined()
+  })
+
+  it('输入法组合中的 Esc 不当作取消', async () => {
+    const w = mountAttached()
+    await flushPromises()
+    await nameInput().trigger('keydown', { key: 'Escape', isComposing: true })
+    expect(w.emitted('cancel')).toBeUndefined()
+  })
+
+  it('Tab / Shift+Tab 在弹框内循环：末位回首位、首位回末位', async () => {
+    mountAttached()
+    await flushPromises()
+    const first = focusable(nameInput().element)
+    const last = saveAction()
+
+    last.focus()
+    await saveButton()?.trigger('keydown', { key: 'Tab' })
+    expect(doc().activeElement).toBe(first)
+
+    await nameInput().trigger('keydown', { key: 'Tab', shiftKey: true })
+    expect(doc().activeElement).toBe(last)
+  })
+
+  it('焦点不在弹框内时按 Tab 拉回首个控件', async () => {
+    const w = mountAttached({ open: false })
+    const outside = doc().createElement('button')
+    doc().body.appendChild(outside)
+    try {
+      outside.focus()
+      await w.setProps({ open: true })
+      await flushPromises()
+      outside.focus() // 模拟焦点被外部抢走
+      await w.find('.task-dialog').trigger('keydown', { key: 'Tab' })
+      expect(doc().activeElement).toBe(nameInput().element)
+    } finally {
+      outside.remove()
+    }
+  })
+
+  it('关框后焦点回到打开它的控件', async () => {
+    const opener = doc().createElement('button')
+    doc().body.appendChild(opener)
+    try {
+      const w = mountAttached({ open: false })
+      opener.focus()
+      await w.setProps({ open: true })
+      await flushPromises()
+      expect(doc().activeElement).toBe(nameInput().element)
+      await w.setProps({ open: false })
+      expect(doc().activeElement).toBe(opener)
+    } finally {
+      opener.remove()
+    }
   })
 })

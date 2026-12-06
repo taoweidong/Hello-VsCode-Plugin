@@ -10,7 +10,8 @@ import type { TaskApiClient, TaskItem } from './taskApiClient'
  * - **可见期轮询**：视图可见时每 3s 拉取列表（onDidChangeVisibility 门控，
  *   隐藏即停——真实接口场景不空转）；标题栏刷新命令手动触发同一路径；
  * - 单击任务条目打开任务管理弹框（TreeItem.command 路由 openTaskManager）；
- * - 空态 / 拉取失败以 info 节点呈现（错误保留旧数据不清空）。
+ * - 空态 / 拉取失败以 info 节点呈现（错误保留旧数据不清空）；
+ * - 首次拉取落定前显示加载占位：视图先于首拉来取数时不会闪一下「暂无任务」。
  */
 
 export type TaskTreeNode =
@@ -44,6 +45,8 @@ export class TaskManagerTreeProvider
 {
   private tasks: TaskItem[] = []
   private loadError: string | undefined
+  /** 首次拉取是否已落定：此前树里只有加载占位，不显示「暂无任务」空态 */
+  private loaded = false
   private pollTimer: ReturnType<typeof setInterval> | undefined
   /** 进行中的拉取（单飞：树轮询 / 页面轮询 / 手动刷新并发时复用同一请求）。 */
   private inflight: Promise<void> | undefined
@@ -87,6 +90,7 @@ export class TaskManagerTreeProvider
     } catch (err) {
       this.loadError = reasonOf(err)
     }
+    this.loaded = true
     this._onDidChangeTreeData.fire()
   }
 
@@ -124,6 +128,10 @@ export class TaskManagerTreeProvider
   }
 
   async getChildren(): Promise<TaskTreeNode[]> {
+    if (!this.loaded) {
+      // 首次拉取完成前视图可能先来取数：给加载占位，避免先闪一下「暂无任务」
+      return [{ kind: 'info', text: '正在加载任务列表…', icon: 'sync~spin' }]
+    }
     if (this.loadError) {
       return [{ kind: 'info', text: `列表拉取失败：${this.loadError}`, icon: 'error' }]
     }

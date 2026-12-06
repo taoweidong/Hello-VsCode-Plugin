@@ -56,4 +56,16 @@ describe('AppShell', () => {
         .classes()
     ).toContain('app-shell__main--full')
   })
+
+  it('layout 变体（v5.1.5）：默认 page 不定高；fill 给骨架定高类、内容区成为可收缩 flex 容器', () => {
+    const page = mount(AppShell, { props: { title: 't' } })
+    expect(page.find('.app-shell').classes()).not.toContain('app-shell--fill')
+    expect(page.find('main').classes()).toContain('app-shell__main--layout-page')
+
+    const fill = mount(AppShell, { props: { title: 't', width: 'full', layout: 'fill' } })
+    expect(fill.find('.app-shell').classes()).toContain('app-shell--fill')
+    const mainClasses = fill.find('main').classes()
+    expect(mainClasses).toContain('app-shell__main--layout-fill')
+    expect(mainClasses).toContain('app-shell__main--full') // width 与 layout 可叠加
+  })
 })

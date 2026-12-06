@@ -91,6 +91,50 @@ describe('taskManager 页面：装配', () => {
     await w.vm.$nextTick()
     expect(postedOf('taskListRequest')[0]).toMatchObject({ query: { page: 1, pageSize: 10 } })
   })
+
+  it('v5.1.5：首帧即加载占位——init 到达前不显示「暂无任务」空态', async () => {
+    wrapper = mount(App)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.task-table__placeholder').text()).toContain('加载任务列表')
+    expect(wrapper.text()).not.toContain('暂无任务')
+  })
+
+  it('v5.1.5：反馈条显示在表头栏内（不占查询区与表格之间的独立行）', async () => {
+    const w = openAndInit()
+    await w.vm.$nextTick()
+    expect(w.find('.task-feedback').exists()).toBe(false)
+    hostMessage({ type: 'error', message: '刷新失败，请重试。' })
+    await w.vm.$nextTick()
+    const feedback = w.find('.task-table-head .task-feedback--error')
+    expect(feedback.text()).toContain('刷新失败，请重试。')
+    expect(feedback.attributes('role')).toBe('status')
+    expect(w.find('.app-shell__main > .task-feedback').exists()).toBe(false)
+  })
+
+  it('v5.1.5：骨架用 fill 布局（标题栏 / 查询区 / 分页固定，仅数据行滚动）', () => {
+    const w = openAndInit()
+    expect(w.find('.app-shell').classes()).toContain('app-shell--fill')
+    expect(w.find('.app-shell__main').classes()).toContain('app-shell__main--layout-fill')
+  })
+})
+
+describe('taskManager 页面：关键字框回车查询（v5.1.5）', () => {
+  it('回车即按当前条件查询；输入法组合中的回车不触发', async () => {
+    const w = openAndInit()
+    await w.vm.$nextTick()
+    const keyword = w.find('input[placeholder^="按任务名称"]')
+    await keyword.setValue('编译')
+
+    await keyword.trigger('keydown', { key: 'Enter', isComposing: true })
+    await w.vm.$nextTick()
+    expect(postedOf('taskListRequest')).toHaveLength(1) // 只有 init 触发的首查
+
+    await keyword.trigger('keydown', { key: 'Enter' })
+    await w.vm.$nextTick()
+    expect(postedOf('taskListRequest').at(-1)).toMatchObject({
+      query: { page: 1, pageSize: 10, keyword: '编译' },
+    })
+  })
 })
 
 describe('taskManager 页面：查询与分页', () => {
@@ -556,8 +600,12 @@ describe('taskManager 页面：状态持久化（P2-F2，17 方案阶段 5 补�
       query: { page: 3, pageSize: 20, keyword: '编译', status: 'running', buildType: 'full' },
     })
     expect(inputValue(w.find('input[placeholder^="按任务名称"]').element)).toBe('编译')
-    // 列表应答未到：total=0 → 总页数按 1 显示
-    expect(w.text()).toContain('第 3 / 1 页')
+    // 列表应答未到：分页栏不显示「第 3 / 1 页 · 共 0 条」这类自相矛盾的中间态（v5.1.5 留空占位）
+    expect(w.find('.task-pagination__info').text()).not.toContain('第')
+    // 应答到达后：页码位按恢复值回显
+    hostMessage({ type: 'taskList', page: { items: [], total: 46, page: 3, pageSize: 20 } })
+    await w.vm.$nextTick()
+    expect(w.find('.task-pagination__info').text()).toContain('第 3 / 3 页 · 共 46 条')
   })
 
   it('恢复值逐一窄化：非法值按缺省处理（不整体作废）', async () => {

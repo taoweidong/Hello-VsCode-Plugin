@@ -84,7 +84,9 @@ export function useTaskPage(): {
 } {
   const fields = ref<FormField[]>([])
   const initialized = ref(false)
-  const loading = ref(false)
+  // 初值即加载中：首帧到 init / 首次列表应答之间显示「加载任务列表…」占位，
+  // 而不是先闪一下「暂无任务」空态（空态只在拿到空列表后出现）
+  const loading = ref(true)
   const items = ref<TaskItemWire[]>([])
   const page = ref(1)
   const total = ref(0)
