@@ -1,0 +1,77 @@
+@startuml 03-restore-flow
+title 恢复流程：原路径优先 → 缺失自动创建 → 指定目录兜底
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName "Microsoft YaHei"
+skinparam roundCorner 8
+skinparam ArrowColor #6B7280
+
+skinparam activity {
+  BackgroundColor #EEF2FF
+  BorderColor #6366F1
+  FontColor #1F2937
+  DiamondBackgroundColor #FFFBEB
+  DiamondBorderColor #F59E0B
+  DiamondFontColor #78350F
+}
+skinparam note {
+  BackgroundColor #FFFBEB
+  BorderColor #F59E0B
+  FontColor #78350F
+}
+
+start
+:用户触发 extStarter.restoreSkills;
+:确保工号可用（同备份前置）;
+:GET /v1/skills（按工号）列出服务端清单;
+:showQuickPick 选择要恢复的项（默认全选）;
+
+if (选择「恢复到指定目录」\n或已配置 restoreRoot?) then (是)
+  #ECFDF5:落点 = <指定根>/<name>\n（忽略 sourcePath）;
+else (否，原路径模式)
+  #EEF2FF:落点 = 包内 sourcePath\n按当前宿主 homedir 展开 ~/;
+  if (路径在 allowedRestoreRoots 内?) then (是)
+    if (路径已存在?) then (是)
+      :标记「需覆盖确认」;
+    else (否)
+      #ECFDF5:createDirectory 自动创建\n（这是跨端恢复的主路径）;
+    endif
+  else (否)
+    #FEE2E2:不自动创建\n提示改用指定目录模式;
+    stop
+  endif
+endif
+
+if (存在已存在的落点?) then (是)
+  :showWarningMessage 模态\n「M 个在本地已存在，将被直接覆盖\n原有内容不会保留且无法恢复」;
+  if (点击「仍然覆盖」?) then (是)
+  else (取消)
+    :零写入;
+    stop
+  endif
+else (否，全是新目录)
+  :无覆盖风险，直接执行;
+endif
+
+:逐项 GET /v1/skills/:name 下载;
+:整包校验（路径穿越 / 超限 / sha256 / SKILL.md 规范）;
+if (校验通过?) then (是)
+else (否)
+  #FEE2E2:整包拒绝，落盘零文件，告警;
+  stop
+endif
+
+:写临时目录 .<name>.tmp-<uuid>;
+:整目录 rename 落盘（原子替换）;
+:写失败则清理临时目录，保留原目录不动;
+:输出通道记录恢复结果;
+
+stop
+
+note right
+  跨端恢复关键：sourcePath 存 ~/ 规范形式
+  Windows 备份的 ~/.workbuddy/skills/x
+  在 Linux 远端自动落到 /home/u/.workbuddy/skills/x
+  既满足原路径优先，又天然在白名单内
+end note
+@enduml

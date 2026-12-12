@@ -1,0 +1,132 @@
+@startuml 04-data-model
+title 数据模型与模块分层（客户端纯函数 + 服务端 key-value）
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName "Microsoft YaHei"
+skinparam roundCorner 8
+skinparam ArrowColor #6B7280
+skinparam classAttributeIconSize 0
+
+skinparam class {
+  BackgroundColor #EEF2FF
+  BorderColor #6366F1
+  FontColor #1F2937
+  AttributeFontColor #4B5563
+  StereotypeFontColor #6366F1
+}
+skinparam entity {
+  BackgroundColor #ECFDF5
+  BorderColor #10B981
+  FontColor #1F2937
+}
+skinparam note {
+  BackgroundColor #FFFBEB
+  BorderColor #F59E0B
+  FontColor #78350F
+}
+
+package "线上传输格式（零新依赖）" {
+  class SkillPackage <<schemaVersion 3>> {
+    + schemaVersion : number = 3
+    + name : string
+    + sourcePath : string
+    + platform : "win32" | "linux" | "darwin"
+    + files : FileEntry[]
+  }
+
+  class FileEntry {
+    + path : string
+    + encoding : "utf8" | "base64"
+    + content : string
+    + sha256 : string
+  }
+
+  class RemoteSkill <<GET /v1/skills>> {
+    + name : string
+    + hash : string
+    + size : number
+    + sourcePath : string
+  }
+
+  SkillPackage "1" *-- "many" FileEntry : 打包
+}
+
+package "客户端纯函数层（优先单测）" {
+  class discoverSkills <<pure>> {
+    + (roots) => DiscoveredSkill[]
+  }
+  class packSkill <<pure>> {
+    + (dir) => SkillPackage
+  }
+  class validatePackage <<pure>> {
+    + (pkg) => Result
+  }
+  class safeRelativePath <<pure>> {
+    + (path) => boolean
+  }
+  class resolveRestoreTarget <<pure>> {
+    + (pkg, host) => Target
+  }
+  class planOverwrite <<pure>> {
+    + (local, remote) => string[]
+  }
+  class getEmployeeId <<pure>> {
+    + (sources) => string | null
+  }
+  class validateEmployeeId <<pure>> {
+    + (id) => boolean
+  }
+}
+
+package "客户端有状态层" {
+  class SkillsSyncApiClient {
+    + list() : RemoteSkill[]
+    + get(name) : SkillPackage
+    + put(name, pkg) : void
+  }
+  class SkillsSyncService {
+    + backup()
+    + restore()
+    + configure()
+  }
+  SkillsSyncService --> SkillsSyncApiClient
+  SkillsSyncService ..> discoverSkills
+  SkillsSyncService ..> packSkill
+  SkillsSyncService ..> validatePackage
+  SkillsSyncService ..> resolveRestoreTarget
+  SkillsSyncService ..> planOverwrite
+  SkillsSyncService ..> getEmployeeId
+}
+
+package "服务端（独立仓库）" {
+  entity "data/users/<工号>/skills/<name>.json" as store {
+    * name : PK
+    --
+    SkillPackage 全文
+    PUT 直接覆盖
+  }
+  entity "data/users/<工号>/meta.json" as meta {
+    首次上报时间
+    已登记 token 指纹集合
+    （由独立登记端点写入）
+  }
+}
+
+SkillsSyncApiClient ..> SkillPackage : HTTPS\nBearer + X-Employee-Id
+SkillsSyncApiClient ..> RemoteSkill : 清单 + hash
+SkillPackage ..> store : 落盘
+
+note bottom of SkillPackage
+  sourcePath = ~/ 规范形式（平台无关）
+  恢复时按当前宿主 homedir 展开
+  工号不进包内：属传输/归属元数据
+  作请求头 X-Employee-Id 传输
+  避免换用户恢复时包内标记与服务端归属冲突
+end note
+
+note right of store
+  无 revision / 无 archive / 无事务表
+  工号 = 命名空间（同工号多端共享）
+  token = 仅认证，不承载归属
+end note
+@enduml

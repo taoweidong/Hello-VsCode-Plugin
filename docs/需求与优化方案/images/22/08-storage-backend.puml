@@ -1,0 +1,72 @@
+@startuml 08-storage-backend
+title 服务端存储后端抽象：P1 本地指定目录 → P2 切换 OBS
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName "Microsoft YaHei"
+skinparam roundCorner 8
+skinparam ArrowColor #6B7280
+left to right direction
+
+skinparam componentStyle rectangle
+skinparam component {
+  BackgroundColor #EEF2FF
+  BorderColor #6366F1
+  FontColor #1F2937
+}
+skinparam interface {
+  BackgroundColor #FFFBEB
+  BorderColor #F59E0B
+  FontColor #78350F
+}
+skinparam database {
+  BackgroundColor #ECFDF5
+  BorderColor #10B981
+  FontColor #1F2937
+}
+skinparam note {
+  BackgroundColor #FFFBEB
+  BorderColor #F59E0B
+  FontColor #78350F
+}
+
+package "业务层（不感知存储介质）" #F8FAFC {
+  [routes/skills.py\nPUT / GET / 清单] as rs
+  [archive.py\nzip 校验（zip bomb / 穿越 / sha256）] as arc
+}
+
+interface "StorageBackend\nput_bytes / get_bytes / exists / delete / list_keys" as iface
+
+package "实现层（STORAGE_BACKEND 切换）" #F8FAFC {
+  [local.py\nLocalDirStorage（P1）] as local
+  [obs.py\nObsStorage（P2）] as obs
+  [fake.py\nInMemoryStorage（仅测试）] as fake
+}
+
+database "STORAGE_DIR/\nusers/<工号>/skills/\n<name>.zip\n<name>.meta.json" as fs
+database "OBS Bucket\nobs://<bucket>/<prefix>/\nusers/<工号>/skills/..." as bucket
+
+rs --> arc
+arc --> iface
+iface <|.. local
+iface <|.. obs
+iface <|.. fake
+local --> fs
+obs --> bucket
+
+note bottom of fs
+  P1：写入「本地指定目录」STORAGE_DIR
+  原子写：临时文件 → fsync → os.replace
+  zip 与 meta.json 成对出现，成对迁移
+end note
+
+note bottom of bucket
+  P2：对象 key 与本地路径同构（迁移零改业务层）
+  sha256 存对象自定义元数据（不用 ETag）
+  SSE 加密 + 私有桶 + 凭据走环境变量/密钥管理
+end note
+
+note right of iface
+  切换步骤：迁移脚本 → 校验 zipSha256 → 改 STORAGE_BACKEND
+  回滚：改回 local（OBS 数据保留）或反向迁移
+end note
+@enduml

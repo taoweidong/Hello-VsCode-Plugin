@@ -1,0 +1,66 @@
+@startuml 01-architecture
+title 22 方案整体架构：多客户端 → 自建服务端（按工号隔离）
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName "Microsoft YaHei"
+skinparam roundCorner 8
+skinparam ArrowColor #6B7280
+left to right direction
+
+skinparam componentStyle rectangle
+skinparam component {
+  BackgroundColor #EEF2FF
+  BorderColor #6366F1
+  FontColor #1F2937
+}
+skinparam database {
+  BackgroundColor #ECFDF5
+  BorderColor #10B981
+  FontColor #1F2937
+}
+skinparam note {
+  BackgroundColor #FFFBEB
+  BorderColor #F59E0B
+  FontColor #78350F
+}
+
+package "客户端 A（本地 Windows VS Code）" #F8FAFC {
+  [SkillsSyncService\n3 条手动命令] as svcA
+  [discoverSkills\n自动发现] as discA
+  [backupSkills\n确认后一键上报] as bakA
+  [restoreSkills\n原路径优先恢复] as resA
+  [SkillsSyncApiClient\nfetch + 双请求头] as apiA
+  svcA --> discA
+  svcA --> bakA
+  svcA --> resA
+  bakA --> apiA
+  resA --> apiA
+}
+
+package "客户端 B（vscode-server 远端）" #F8FAFC {
+  [SkillsSyncService\n同款插件] as svcB
+  [SkillsSyncApiClient\nfetch + 双请求头] as apiB
+  svcB --> apiB
+}
+
+package "自建 HTTP 服务（HTTPS · 独立仓库 skills-sync-server）" #F0FDF4 {
+  [REST 端点\n/v1/health · /v1/skills · /v1/skills/:name] as gw
+  database "data/users/<工号>/\nskills/<name>.json" as db
+  gw --> db : 原子覆盖写
+}
+
+apiA -[#6366F1,thickness=2]-> gw
+apiB -[#6366F1,thickness=2]-> gw
+
+note bottom of db
+  工号 = 命名空间（同工号多端共享）
+  token = 仅认证（不承载归属）
+  无 revision / 无 archive / 无事务表
+end note
+
+note bottom of apiA
+  两个请求头同时携带：
+  Authorization: Bearer <token>
+  X-Employee-Id: <10 位数字>
+end note
+@enduml

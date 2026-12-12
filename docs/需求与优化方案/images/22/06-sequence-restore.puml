@@ -1,0 +1,69 @@
+@startuml 06-sequence-restore
+title 恢复时序：清单 → 落点判定 → 覆盖确认 → 原子落盘
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName "Microsoft YaHei"
+skinparam roundCorner 8
+skinparam ArrowColor #6B7280
+
+skinparam sequence {
+  ArrowColor #6B7280
+  LifeLineBorderColor #6366F1
+  LifeLineBackgroundColor #EEF2FF
+  ParticipantBorderColor #6366F1
+  ParticipantBackgroundColor #EEF2FF
+  ParticipantFontColor #1F2937
+  ActorBorderColor #F59E0B
+  ActorBackgroundColor #FFFBEB
+}
+
+actor 用户 as U
+participant "VS Code 宿主\nQuickPick / 模态" as UI
+participant "SkillsSyncService" as SVC
+participant "SkillsSyncApiClient" as API
+participant "skills-sync-server" as SRV
+database "DATA_DIR/users/<工号>/" as DB
+
+U -> UI : 执行 extStarter.restoreSkills
+UI -> SVC : restore()
+SVC -> SVC : getEmployeeId() 校验（P1 写死常量）
+SVC -> API : list()
+API -> SRV : GET /v1/skills
+SRV -> DB : 读 skills/*.json
+SRV --> API : { skills: [...] }
+API --> SVC : RemoteSkill[]
+SVC -> UI : showQuickPick（默认全选）+ 「恢复到指定目录」入口
+UI --> SVC : 选中项 + 模式
+
+loop 每个选中项
+  SVC -> API : get(name)
+  API -> SRV : GET /v1/skills/:name
+  SRV -> DB : 读 <name>.json
+  SRV --> API : SkillPackage
+  API --> SVC : SkillPackage
+  SVC -> SVC : validatePackage\n（路径穿越 / 超限 / sha256 / SKILL.md）
+  SVC -> SVC : resolveRestoreTarget(pkg, host)\n~/ 按当前宿主 homedir 展开\n越界 → 标记「需指定目录」
+end
+
+opt 存在已存在的落点目录
+  SVC -> UI : showWarningMessage 覆盖风险（§6.3 文案）
+  UI --> SVC : 「仍然覆盖」/ 取消
+end
+
+alt 用户取消
+  SVC --> UI : 零写入，结束
+else 用户确认
+  loop 每个选中项
+    SVC -> SVC : createDirectory（落点缺失时自动创建）
+    SVC -> SVC : 写临时目录 .<name>.tmp-<uuid>
+    SVC -> SVC : 整目录 rename 落盘（原子替换）
+    SVC -> SVC : 失败则清理临时目录，原目录不动
+  end
+  SVC --> UI : 输出恢复结果（成功 / 跳过 / 失败）
+end
+
+note over SVC
+  落点优先级：用户指定目录 > 包内 sourcePath（~/ 展开）
+  非 ~ 开头的绝对路径且异端不可用 → 不自动创建，提示改用指定目录
+end note
+@enduml

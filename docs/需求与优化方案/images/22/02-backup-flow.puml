@@ -1,0 +1,91 @@
+@startuml 02-backup-flow
+title 备份流程：触发 → 自动发现 → 确认 → 一键上报（同名覆盖）
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName "Microsoft YaHei"
+skinparam roundCorner 8
+skinparam ArrowColor #6B7280
+
+skinparam activity {
+  BackgroundColor #EEF2FF
+  BorderColor #6366F1
+  FontColor #1F2937
+  DiamondBackgroundColor #FFFBEB
+  DiamondBorderColor #F59E0B
+  DiamondFontColor #78350F
+  BarColor #10B981
+}
+skinparam note {
+  BackgroundColor #FFFBEB
+  BorderColor #F59E0B
+  FontColor #78350F
+}
+
+start
+:用户触发 extStarter.backupSkills;
+
+partition "前置：工号" {
+  :按 auto 优先级取工号\nenv → config → prompt;
+  if (取得合法 10 位工号?) then (是)
+    :界面显示「当前工号：xxxxxxxxxx」;
+  else (否)
+    :showInputBox 输入并校验\n失败则提示重输;
+    if (用户取消?) then (是)
+      stop
+    else (否)
+    endif
+  endif
+}
+
+partition "发现" {
+  :扫描 discoveryRoots\n（四个常见根 + 工作区级）;
+  :直接子目录含合法 SKILL.md → 识别为 skill\n排除 synced/ node_modules/ .git/;
+  if (发现数量 > 0?) then (是)
+    :showQuickPick 列出「name — 路径」\n默认全选（= 一键备份入口）;
+  else (否)
+    :提示「未发现可备份的 skill」;
+    stop
+  endif
+}
+
+if (用户确认选择?) then (是)
+else (取消)
+  :零上报;
+  stop
+endif
+
+partition "覆盖风险确认" {
+  :GET /v1/skills 取服务端清单\n求同名交集;
+  if (存在同名?) then (是)
+    :showWarningMessage 模态\n「M 个在服务端已存在，将被直接覆盖\n原有版本不会保留且无法恢复」;
+    if (点击「仍然覆盖」?) then (是)
+    else (取消)
+      :零上报;
+      stop
+    endif
+  else (否)
+    :无覆盖风险，直接执行;
+  endif
+}
+
+partition "上报" {
+  :逐项打包：写入 sourcePath\n（~/ 规范形式 + platform）;
+  :与清单 hash 比对\n相同 → 跳过 PUT（未变更）;
+  :有变更项 PUT /v1/skills/:name\n双请求头：Bearer + X-Employee-Id;
+  if (任一请求失败?) then (是)
+    :中止整批，保留已成功部分\n输出通道逐条列明;
+    stop
+  else (否)
+  endif
+  :输出通道记录成功 N 项 / 跳过 K 项 / 失败 0 项;
+}
+
+stop
+
+note right
+  无状态：客户端不写 state.json
+  不做 revision / 不做冲突判定
+  「最后写入者胜」，由服务端按到达顺序定序
+  hash 比对只用于省流量，不改覆盖语义
+end note
+@enduml

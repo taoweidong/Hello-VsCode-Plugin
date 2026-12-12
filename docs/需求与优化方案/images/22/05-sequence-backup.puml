@@ -1,0 +1,71 @@
+@startuml 05-sequence-backup
+title 备份时序：发现 → 确认 → hash 比对 → 覆盖上报
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName "Microsoft YaHei"
+skinparam roundCorner 8
+skinparam ArrowColor #6B7280
+
+skinparam sequence {
+  ArrowColor #6B7280
+  LifeLineBorderColor #6366F1
+  LifeLineBackgroundColor #EEF2FF
+  ParticipantBorderColor #6366F1
+  ParticipantBackgroundColor #EEF2FF
+  ParticipantFontColor #1F2937
+  ActorBorderColor #F59E0B
+  ActorBackgroundColor #FFFBEB
+}
+
+actor 用户 as U
+participant "VS Code 宿主\nQuickPick / 模态" as UI
+participant "SkillsSyncService" as SVC
+participant "SkillsSyncApiClient" as API
+participant "skills-sync-server" as SRV
+database "DATA_DIR/users/<工号>/" as DB
+
+U -> UI : 执行 extStarter.backupSkills
+UI -> SVC : backup()
+SVC -> SVC : getEmployeeId() 校验（P1 写死常量）
+SVC -> SVC : discoverSkills(discoveryRoots)
+SVC -> UI : showQuickPick「name — 路径」默认全选
+UI --> SVC : 选中项 / 取消
+
+alt 用户取消
+  SVC --> UI : 零上报，结束
+else 用户确认
+  SVC -> API : list()
+  API -> SRV : GET /v1/skills\nAuthorization: Bearer + X-Employee-Id
+  SRV -> DB : 读 skills/*.json
+  SRV --> API : { skills: [{ name, hash, size, sourcePath }] }
+  API --> SVC : RemoteSkill[]
+  SVC -> SVC : planOverwrite(local, remote)
+
+  opt 服务端存在同名
+    SVC -> UI : showWarningMessage 覆盖风险（§6.3 文案）
+    UI --> SVC : 「仍然覆盖」/ 取消
+  end
+
+  loop 每个选中项
+    SVC -> SVC : packSkill(dir)\nsourcePath 写 ~/ 规范 + platform
+    SVC -> SVC : computePackageHash(files)
+    alt hash 与清单一致
+      SVC -> SVC : 记为「未变更」，跳过 PUT
+    else 有变更 / 服务端不存在
+      SVC -> API : put(name, pkg)
+      API -> SRV : PUT /v1/skills/:name
+      SRV -> SRV : 重校验 name / path / sha256 / 大小
+      SRV -> DB : 临时文件 → fsync → os.replace
+      SRV --> API : { ok: true }
+      API --> SVC : ok
+    end
+  end
+
+  SVC --> UI : 输出：成功 N / 未变更 K / 失败 M
+end
+
+note over SRV,DB
+  服务端不信任客户端：工号、name、path、sha256、大小全部重校验
+  写盘一律「临时文件 + fsync + os.replace」，失败不留半截
+end note
+@enduml

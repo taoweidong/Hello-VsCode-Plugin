@@ -1,0 +1,74 @@
+@startuml 07-server-architecture
+title skills-sync-server 模块分层（FastAPI + JSON 文件存储 · 单进程）
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName "Microsoft YaHei"
+skinparam roundCorner 8
+skinparam ArrowColor #6B7280
+left to right direction
+
+skinparam componentStyle rectangle
+skinparam component {
+  BackgroundColor #EEF2FF
+  BorderColor #6366F1
+  FontColor #1F2937
+}
+skinparam database {
+  BackgroundColor #ECFDF5
+  BorderColor #10B981
+  FontColor #1F2937
+}
+skinparam note {
+  BackgroundColor #FFFBEB
+  BorderColor #F59E0B
+  FontColor #78350F
+}
+
+package "接入层（app/routes/）" #F8FAFC {
+  [main.py\nFastAPI 实例 · 路由挂载 · 统一异常处理] as main
+  [health.py\nGET /healthz · GET /v1/health] as rh
+  [skills.py\nGET /v1/skills · GET|PUT /v1/skills/:name] as rs
+  [employees.py\nPOST /v1/employees/bind（P2 · flag 默认关闭）] as re
+}
+
+package "横切层" #F8FAFC {
+  [security.py\nBearer 校验 · X-Employee-Id 校验] as sec
+  [errors.py\nApiError → 统一错误体] as err
+  [config.py\n环境变量（启动即校验，缺则拒启）] as cfg
+  [logging_setup.py\n结构化日志（禁记 token / 包正文）] as log
+}
+
+package "领域层" #F8FAFC {
+  [models.py\npydantic：FileEntry / SkillPackage / RemoteSkill / ErrorBody] as models
+  [validators.py\nname · safe_relative_path · sha256 · 大小与数量上限] as val
+}
+
+package "存储层" #F8FAFC {
+  [storage.py\n路径解析 · 原子写 · 进程内锁 · 清单读取] as store
+  database "DATA_DIR/users/<工号>/\nskills/<name>.json\nmeta.json" as db
+}
+
+main --> rh
+main --> rs
+main --> re
+rs --> sec
+rs --> models
+rs --> val
+rs --> store
+store --> db
+main ..> err
+main ..> cfg
+main ..> log
+
+note bottom of store
+  原子写：临时文件 → flush + fsync → os.replace → 目录 fsync
+  并发：单 worker + 按 <工号>/<name> 粒度的 asyncio.Lock
+  损坏：JSON 解析失败返回 500 STORAGE_CORRUPT，绝不静默删除
+end note
+
+note right of sec
+  SYNC_TOKENS 支持多个 token（多端可持不同 token）
+  比对用 secrets.compare_digest（防时序侧信道）
+  P1 不做 token↔工号 归属校验
+end note
+@enduml
